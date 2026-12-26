@@ -63,15 +63,16 @@ export const register = async (req: Request, res: Response): Promise<void> => {
       const generated = await generateEmailVerificationOtp(user.email);
       try {
         await sendEmailVerificationOtp(user.email, generated.otp);
-      } catch {
+      } catch (error) {
         await discardUndeliveredEmailVerificationOtp(user.email, generated.otp);
-        throw new Error("Verification email delivery failed.");
+        const reason = error instanceof Error ? error.message : "Email provider request failed.";
+        throw new Error(reason);
       }
-    } catch {
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Check the email provider configuration.";
       res.status(503).json({
         success: false,
-        message:
-          "Account created, but the verification email could not be sent. You can request another code using the resend endpoint.",
+        message: `Account created, but verification email delivery failed. ${detail} You can request another code from the verification page.`,
       });
       return;
     }
