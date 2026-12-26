@@ -1,10 +1,45 @@
 
 import bcrypt from "bcrypt";
+import jwt, { type SignOptions } from "jsonwebtoken";
 import { z } from "zod";
 
+import { getJwtSecret } from "../config/jwt.js";
 import User from "../models/user.model.js";
 
 const BCRYPT_SALT_ROUNDS = 12;
+
+export const loginInputSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Enter a valid email address."),
+  password: z.string().min(1, "Password is required."),
+});
+
+export type LoginInput = z.infer<typeof loginInputSchema>;
+
+export interface AuthenticatedUser {
+  id: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+export interface LoginResult {
+  accessToken: string;
+  user: AuthenticatedUser;
+}
+
+export class InvalidCredentialsError extends Error {
+  constructor() {
+    super("Invalid email or password");
+    this.name = "InvalidCredentialsError";
+  }
+}
+
+export class EmailNotVerifiedError extends Error {
+  constructor() {
+    super("Email verification is required before login.");
+    this.name = "EmailNotVerifiedError";
+  }
+}
 
 export const registrationInputSchema = z.object({
   name: z
@@ -105,4 +140,53 @@ export const registerUser = async (
 
     throw error;
   }
+};
+
+const getJwtSigningOptions = (): {
+  expiresIn: NonNullable<SignOptions["expiresIn"]>;
+} => {
+  const expiresIn = process.env.JWT_EXPIRES_IN;
+
+  if (!expiresIn || !/^[1-9]\d*[smhd]$/.test(expiresIn)) {
+    throw new Error("JWT_EXPIRES_IN must be a positive duration such as 15m or 1h.");
+  }
+
+  return {
+    expiresIn: expiresIn as NonNullable<SignOptions["expiresIn"]>,
+  };
+};
+
+/** Authenticates a verified local user and returns a short-lived access token. */
+export const loginUser = async (input: unknown): Promise<LoginResult> => {
+  const credentials = loginInputSchema.parse(input);
+  const user = await User.findOne({ email: credentials.email }).select("+passwordHash");
+
+  if (!user || typeof user.passwordHash !== "string") {
+    throw new InvalidCredentialsError();
+  }
+
+  const passwordMatches = await bcrypt.compare(credentials.password, user.passwordHash);
+  if (!passwordMatches) {
+    throw new InvalidCredentialsError();
+  }
+  if (!user.emailVerified) {
+    throw new EmailNotVerifiedError();
+  }
+
+  const { expiresIn } = getJwtSigningOptions();
+  const accessToken = jwt.sign(
+    { sub: user._id.toString() },
+    getJwtSecret(),
+    { expiresIn, algorithm: "HS256" },
+  );
+
+  return {
+    accessToken,
+    user: {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: user.emailVerified,
+    },
+  };
 };

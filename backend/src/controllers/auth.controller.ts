@@ -2,7 +2,11 @@ import type { Request, Response } from "express";
 import { z } from "zod";
 
 import {
+  EmailNotVerifiedError,
   EmailAlreadyRegisteredError,
+  InvalidCredentialsError,
+  loginInputSchema,
+  loginUser,
   registerUser,
   registrationInputSchema,
 } from "../services/auth.service.js";
@@ -92,6 +96,80 @@ export const register = async (req: Request, res: Response): Promise<void> => {
     res.status(500).json({
       success: false,
       message: "Registration could not be completed.",
+    });
+  }
+};
+
+export const login = async (req: Request, res: Response): Promise<void> => {
+  const input = loginInputSchema.safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({
+      success: false,
+      message: "Login input is invalid.",
+      errors: input.error.issues.map((issue) => ({
+        field: issue.path.join("."),
+        message: issue.message,
+      })),
+    });
+    return;
+  }
+
+  try {
+    const result = await loginUser(input.data);
+    res.status(200).json({
+      success: true,
+      message: "Login successful.",
+      data: result,
+    });
+  } catch (error) {
+    if (error instanceof InvalidCredentialsError) {
+      res.status(401).json({
+        success: false,
+        message: "Invalid email or password",
+      });
+      return;
+    }
+    if (error instanceof EmailNotVerifiedError) {
+      res.status(403).json({
+        success: false,
+        message: error.message,
+      });
+      return;
+    }
+
+    res.status(500).json({
+      success: false,
+      message: "Login could not be completed.",
+    });
+  }
+};
+
+export const getMe = async (req: Request, res: Response): Promise<void> => {
+  if (!req.authUserId) {
+    res.status(401).json({ success: false, message: "Authentication required." });
+    return;
+  }
+
+  try {
+    const user = await User.findById(req.authUserId).select("name email emailVerified");
+    if (!user) {
+      res.status(404).json({ success: false, message: "User not found." });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: {
+        id: user._id.toString(),
+        name: user.name,
+        email: user.email,
+        emailVerified: user.emailVerified,
+      },
+    });
+  } catch {
+    res.status(500).json({
+      success: false,
+      message: "Authenticated user could not be loaded.",
     });
   }
 };
