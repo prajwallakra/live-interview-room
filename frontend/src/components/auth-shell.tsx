@@ -1,9 +1,13 @@
 import { Brand } from "./brand";
 import { Icon } from "./icon";
+import Script from "next/script";
 
 export function AuthShell({ children }: { children: React.ReactNode }) {
   return (
     <main className="auth">
+      {process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID && (
+        <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" />
+      )}
       <section className="account">
         <Brand />
         <div className="form-wrap">{children}</div>

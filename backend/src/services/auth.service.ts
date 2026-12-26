@@ -1,5 +1,6 @@
 
 import bcrypt from "bcrypt";
+import { OAuth2Client } from "google-auth-library";
 import jwt, { type SignOptions } from "jsonwebtoken";
 import { z } from "zod";
 
@@ -7,6 +8,28 @@ import { getJwtSecret } from "../config/jwt.js";
 import User from "../models/user.model.js";
 
 const BCRYPT_SALT_ROUNDS = 12;
+const googleClient = new OAuth2Client();
+
+export class InvalidGoogleTokenError extends Error {
+  constructor() {
+    super("Google sign-in could not be verified.");
+    this.name = "InvalidGoogleTokenError";
+  }
+}
+
+export class GoogleEmailUnverifiedError extends Error {
+  constructor() {
+    super("Google must confirm this email address before sign-in.");
+    this.name = "GoogleEmailUnverifiedError";
+  }
+}
+
+export class GoogleAuthConfigurationError extends Error {
+  constructor() {
+    super("Google sign-in is not configured.");
+    this.name = "GoogleAuthConfigurationError";
+  }
+}
 
 export const loginInputSchema = z.object({
   email: z.string().trim().toLowerCase().email("Enter a valid email address."),
@@ -153,6 +176,73 @@ const getJwtSigningOptions = (): {
 
   return {
     expiresIn: expiresIn as NonNullable<SignOptions["expiresIn"]>,
+  };
+};
+
+export const googleLoginInputSchema = z.object({
+  idToken: z.string().min(1).max(8192),
+});
+
+export const loginWithGoogle = async (input: unknown): Promise<LoginResult> => {
+  const { idToken } = googleLoginInputSchema.parse(input);
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) throw new GoogleAuthConfigurationError();
+
+  let payload;
+  try {
+    const ticket = await googleClient.verifyIdToken({ idToken, audience: clientId });
+    payload = ticket.getPayload();
+  } catch {
+    throw new InvalidGoogleTokenError();
+  }
+
+  if (!payload?.sub || !payload.email || payload.email_verified !== true) {
+    throw new GoogleEmailUnverifiedError();
+  }
+
+  const email = payload.email.trim().toLowerCase();
+  let user = await User.findOne({ googleId: payload.sub });
+  if (!user) {
+    user = await User.findOne({ email });
+    if (user) {
+      if (!user.emailVerified) throw new GoogleEmailUnverifiedError();
+      user.googleId = payload.sub;
+      user.authProviders = [...new Set([...user.authProviders, "google" as const])];
+      await user.save();
+    } else {
+      try {
+        user = await User.create({
+          name: payload.name?.trim() || email.split("@")[0] || "Interviewer",
+          email,
+          googleId: payload.sub,
+          emailVerified: true,
+          authProviders: ["google"],
+        });
+      } catch (error) {
+        if (!isDuplicateEmailError(error)) throw error;
+        user = await User.findOne({ $or: [{ googleId: payload.sub }, { email }] });
+        if (!user) throw error;
+        if (!user.emailVerified) throw new GoogleEmailUnverifiedError();
+        user.googleId = payload.sub;
+        user.authProviders = [...new Set([...user.authProviders, "google" as const])];
+        await user.save();
+      }
+    }
+  }
+
+  const { expiresIn } = getJwtSigningOptions();
+  const accessToken = jwt.sign({ sub: user._id.toString() }, getJwtSecret(), {
+    expiresIn,
+    algorithm: "HS256",
+  });
+  return {
+    accessToken,
+    user: {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      emailVerified: user.emailVerified,
+    },
   };
 };
 

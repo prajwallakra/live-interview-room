@@ -6,12 +6,26 @@ import { useEffect, useState, type FormEvent } from "react";
 import { auth, AuthError, errorMessage, pendingKey, tokenKey, verifiedKey, useHydrated } from "@/lib/auth";
 import { Icon } from "./icon";
 
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (options: { client_id: string; callback: (result: { credential: string }) => void }) => void;
+          renderButton: (element: HTMLElement, options: Record<string, string>) => void;
+        };
+      };
+    };
+  }
+}
+
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const register = mode === "register";
   const router = useRouter();
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [googleBusy, setGoogleBusy] = useState(false);
   const hydrated = useHydrated();
   const verified = hydrated && !register ? sessionStorage.getItem(verifiedKey) : null;
 
@@ -22,6 +36,32 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       return;
     }
   }, [register, router]);
+
+  useEffect(() => {
+    if (!hydrated || !window.google || !process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID) return;
+    const container = document.getElementById("google-sign-in");
+    if (!container) return;
+    window.google.accounts.id.initialize({
+      client_id: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID,
+      callback: async ({ credential }) => {
+        setError("");
+        setGoogleBusy(true);
+        try {
+          const result = await auth.google(credential);
+          sessionStorage.setItem(tokenKey, result.accessToken);
+          sessionStorage.removeItem(pendingKey);
+          window.location.replace("/dashboard");
+        } catch (error) {
+          setError(errorMessage(error));
+          setGoogleBusy(false);
+        }
+      },
+    });
+    window.google.accounts.id.renderButton(container, {
+      type: "standard", theme: "outline", size: "large", text: "continue_with",
+      shape: "rectangular", width: "400",
+    });
+  }, [hydrated, register]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -95,6 +135,12 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           {register ? (busy ? "Creating account…" : "Create account") : (busy ? "Signing in…" : "Sign in")}
           <Icon name="arrow" />
         </button>
+        <div className="google-area">
+          {!process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID
+            ? <button type="button" className="google-fallback" disabled>Continue with Google · setup required</button>
+            : <div id="google-sign-in" aria-disabled={busy || googleBusy} />}
+        </div>
+        {googleBusy && <p role="status" className="notice">Signing in with Google…</p>}
       </form>
       <p className="switch">
         {register ? <>Already have an account? <Link href="/login">Sign in</Link></> :

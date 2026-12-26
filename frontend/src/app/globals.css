@@ -39,6 +39,8 @@ label { display: block; font-weight: 600; font-size: 14px; }
 .switch { text-align: center; font-size: 14px; color: #616c80; }
 form + .switch { margin-top: 26px; }
 .text-link, .switch a { color: var(--accent); font-weight: 600; font-size: 14px; }
+.google-area { display: flex; justify-content: center; min-height: 42px; }
+.google-fallback { border: 1px solid #d4d9e3; border-radius: 8px; padding: 10px 16px; color: #536078; }
 .text-link:enabled:hover, .switch a:hover { text-decoration: underline; }
 .error, .notice { font-size: 14px; line-height: 1.5; color: #a32325; }
 .notice { color: #166650; }

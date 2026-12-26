@@ -6,6 +6,8 @@ Backend auth is present in the working tree: registration with Zod validation an
 
 Existing routes: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/verify-otp`, `POST /api/auth/resend-otp`, `GET /api/auth/me`.
 
+Google sign-in is also implemented in the working tree through `POST /api/auth/google`. The browser uses Google Identity Services to obtain an ID token. The backend verifies it with Google's `google-auth-library` against `GOOGLE_CLIENT_ID`, requires Google's `email_verified` claim, links an existing verified email account, and issues the same access JWT and safe user DTO as password login.
+
 ## Target user flow
 
 1. Interviewer registers with name, email, and password.

@@ -3,10 +3,14 @@ import { z } from "zod";
 
 import {
   EmailNotVerifiedError,
+  GoogleAuthConfigurationError,
+  GoogleEmailUnverifiedError,
+  InvalidGoogleTokenError,
   EmailAlreadyRegisteredError,
   InvalidCredentialsError,
   loginInputSchema,
   loginUser,
+  loginWithGoogle,
   registerUser,
   registrationInputSchema,
 } from "../services/auth.service.js";
@@ -142,6 +146,28 @@ export const login = async (req: Request, res: Response): Promise<void> => {
       success: false,
       message: "Login could not be completed.",
     });
+  }
+};
+
+export const googleLogin = async (req: Request, res: Response): Promise<void> => {
+  const input = z.object({ idToken: z.string().min(1).max(8192) }).safeParse(req.body);
+  if (!input.success) {
+    res.status(400).json({ success: false, message: "A valid Google ID token is required." });
+    return;
+  }
+  try {
+    const result = await loginWithGoogle(input.data);
+    res.status(200).json({ success: true, message: "Login successful.", data: result });
+  } catch (error) {
+    if (error instanceof GoogleAuthConfigurationError) {
+      res.status(503).json({ success: false, message: error.message });
+    } else if (error instanceof GoogleEmailUnverifiedError) {
+      res.status(403).json({ success: false, message: error.message });
+    } else if (error instanceof InvalidGoogleTokenError) {
+      res.status(401).json({ success: false, message: "Google sign-in could not be verified." });
+    } else {
+      res.status(500).json({ success: false, message: "Google sign-in could not be completed." });
+    }
   }
 };
 

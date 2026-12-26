@@ -10,7 +10,7 @@ Next auth pages call the existing REST API over HTTPS. An API client centralizes
 
 ### Config names
 
-Existing backend: `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CLIENT_URL`, and SMTP settings. Proposed hosted email settings: `BREVO_API_KEY`, verified sender address/name. Frontend: `NEXT_PUBLIC_API_URL`. Secret values belong only in local ignored env files or host secret settings.
+Existing backend: `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CLIENT_URL`, `GOOGLE_CLIENT_ID`, and SMTP settings. Proposed hosted email settings: `BREVO_API_KEY`, verified sender address/name. Frontend: `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_GOOGLE_CLIENT_ID`. The frontend ID is public configuration. Secret values belong only in local ignored env files or host secret settings.
 
 ### Tests and controls
 

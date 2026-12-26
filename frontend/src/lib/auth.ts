@@ -56,6 +56,8 @@ export const auth = {
     post<void>("register", { name, email, password }),
   login: (email: string, password: string) =>
     post<{ accessToken: string; user: Profile }>("login", { email, password }),
+  google: (idToken: string) =>
+    post<{ accessToken: string; user: Profile }>("google", { idToken }),
   verify: (email: string, otp: string) => post<void>("verify-otp", { email, otp }),
   resend: (email: string) => post<void>("resend-otp", { email }),
   me: (token: string, signal: AbortSignal) =>
