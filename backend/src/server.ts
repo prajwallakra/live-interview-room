@@ -30,8 +30,8 @@ const startServer = async (): Promise<void> => {
   try {
     await connectDB();
 
-    httpServer.listen(PORT, () => {
-      console.log(`Server running at http://localhost:${PORT}`);
+    httpServer.listen(PORT, "0.0.0.0", () => {
+      console.log(`Server running on port ${PORT}`);
     });
   } catch {
     console.error("Server startup failed because database connection failed.");
