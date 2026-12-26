@@ -4,9 +4,11 @@ import cors from "cors";
 import express from "express";
 import { createServer } from "node:http";
 
+import { connectDB } from "./config/database.js";
+import healthRoutes from "./routes/health.routes.js";
+
 const app = express();
 
-// Middleware
 app.use(
   cors({
     origin: process.env.CLIENT_URL || "http://localhost:3000",
@@ -16,19 +18,23 @@ app.use(
 
 app.use(express.json());
 
-// Health check API
-app.get("/api/health", (_req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "Live Interview Room API is running",
-  });
-});
+app.use("/api/health", healthRoutes);
 
-// Create HTTP server (we'll attach Socket.IO to this later)
 const httpServer = createServer(app);
 
 const PORT = Number(process.env.PORT) || 5000;
 
-httpServer.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
-});
+const startServer = async (): Promise<void> => {
+  try {
+    await connectDB();
+
+    httpServer.listen(PORT, () => {
+      console.log(`Server running at http://localhost:${PORT}`);
+    });
+  } catch {
+    console.error("Server startup failed because database connection failed.");
+    process.exit(1);
+  }
+};
+
+void startServer();
