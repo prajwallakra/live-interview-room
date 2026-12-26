@@ -21,6 +21,7 @@ export type OtpVerificationResult =
   | { status: "expired" }
   | { status: "consumed" }
   | { status: "locked" }
+  | { status: "malformed" }
   | { status: "not_found" };
 
 export type OtpResendResult =
@@ -50,6 +51,19 @@ const hashesMatch = (storedHash: string, candidateHash: string): boolean => {
   const candidate = Buffer.from(candidateHash, "hex");
   return stored.length === candidate.length && timingSafeEqual(stored, candidate);
 };
+
+const isValidStoredOtp = (record: OtpDocument): boolean =>
+  typeof record.otpHash === "string" &&
+  /^[a-f\d]{64}$/i.test(record.otpHash) &&
+  record.expiresAt instanceof Date &&
+  Number.isFinite(record.expiresAt.getTime()) &&
+  Number.isInteger(record.attempts) &&
+  record.attempts >= 0 &&
+  Number.isInteger(record.maxAttempts) &&
+  record.maxAttempts > 0 &&
+  record.attempts <= record.maxAttempts &&
+  (record.consumedAt === undefined ||
+    (record.consumedAt instanceof Date && Number.isFinite(record.consumedAt.getTime())));
 
 const createOtp = (): string => randomInt(100_000, 1_000_000).toString();
 
@@ -87,7 +101,7 @@ const issueOtp = async (
         $unset: { consumedAt: "" },
         $setOnInsert: { email, purpose: EMAIL_VERIFICATION_PURPOSE },
       },
-      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: "after", runValidators: true, setDefaultsOnInsert: true },
     );
 
     if (!updated) {
@@ -138,6 +152,20 @@ export const generateEmailVerificationOtp = async (
 export const resendEmailVerificationOtp = async (email: string): Promise<OtpResendResult> =>
   issueOtp(email, true);
 
+/** Removes a code that could not be delivered, without touching a newer code. */
+export const discardUndeliveredEmailVerificationOtp = async (
+  emailInput: string,
+  candidateOtp: string,
+): Promise<void> => {
+  const email = normalizeEmail(emailInput);
+  await Otp.deleteOne({
+    email,
+    purpose: EMAIL_VERIFICATION_PURPOSE,
+    otpHash: hashOtp(email, candidateOtp),
+    consumedAt: { $exists: false },
+  });
+};
+
 /** Checks expiry and state explicitly; TTL deletion is only eventual cleanup. */
 export const verifyEmailVerificationOtp = async (
   emailInput: string,
@@ -148,9 +176,10 @@ export const verifyEmailVerificationOtp = async (
   const record = await Otp.findOne({
     email,
     purpose: EMAIL_VERIFICATION_PURPOSE,
-  }).select("+otpHash attempts maxAttempts expiresAt consumedAt");
+  }).select("otpHash attempts maxAttempts expiresAt consumedAt");
 
   if (!record) return { status: "not_found" };
+  if (!isValidStoredOtp(record)) return { status: "malformed" };
   if (record.expiresAt.getTime() <= now.getTime()) return { status: "expired" };
   if (record.consumedAt) return { status: "consumed" };
   if (record.attempts >= record.maxAttempts) return { status: "locked" };
@@ -166,7 +195,7 @@ export const verifyEmailVerificationOtp = async (
         $expr: { $lt: ["$attempts", "$maxAttempts"] },
       },
       { $inc: { attempts: 1 } },
-      { new: true },
+      { returnDocument: "after" },
     ).select("attempts maxAttempts");
 
     if (!incremented) {
@@ -196,7 +225,7 @@ export const verifyEmailVerificationOtp = async (
       $expr: { $lt: ["$attempts", "$maxAttempts"] },
     },
     { $set: { consumedAt: now } },
-    { new: true },
+    { returnDocument: "after" },
   ).select("_id");
 
   return consumed ? { status: "verified" } : getCurrentFailureState(record._id);

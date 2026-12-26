@@ -5,6 +5,7 @@ import express from "express";
 import { createServer } from "node:http";
 
 import { connectDB } from "./config/database.js";
+import authRoutes from "./routes/auth.routes.js";
 import healthRoutes from "./routes/health.routes.js";
 
 const app = express();
@@ -19,6 +20,7 @@ app.use(
 app.use(express.json());
 
 app.use("/api/health", healthRoutes);
+app.use("/api/auth", authRoutes);
 
 const httpServer = createServer(app);
 
