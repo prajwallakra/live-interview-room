@@ -7,7 +7,15 @@ import { InterviewDetails } from "./interview-details";
 
 export function InterviewDetailsPage({ id }: { id: string }) {
   const { profile, failed } = useAuth();
-  if (failed) return <p role="alert">Couldn’t load your profile. <button className="text-link" onClick={()=>window.location.reload()}>Retry</button></p>;
+  if (failed)
+    return (
+      <p role="alert">
+        Couldn’t load your profile.{" "}
+        <button className="text-link" onClick={() => window.location.reload()}>
+          Retry
+        </button>
+      </p>
+    );
   if (!profile) return <p role="status">Checking your session…</p>;
   return (
     <main className="min-h-dvh bg-slate-50">
@@ -17,8 +25,8 @@ export function InterviewDetailsPage({ id }: { id: string }) {
           Dashboard
         </Link>
       </header>
-      <section className="mx-auto max-w-4xl px-6 py-12">
-        <InterviewDetails id={id} />
+      <section className="mx-auto max-w-6xl px-4 py-9 sm:px-8 sm:py-12">
+        <InterviewDetails key={id} id={id} />
       </section>
     </main>
   );

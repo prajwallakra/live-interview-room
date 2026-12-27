@@ -8,7 +8,8 @@ import {
   createInterview,
   getInterview,
   InterviewNotFoundError,
-  listInterviews,
+  regenerateInvitation,
+  InterviewConflictError,
   interviewPage,
 } from "../services/interview.service.js";
 import {
@@ -37,6 +38,10 @@ const validId = (value: string): boolean =>
   Types.ObjectId.isValid(value) && new Types.ObjectId(value).toString() === value.toLowerCase();
 
 const sendServiceError = (res: Response, error: unknown): void => {
+  if (error instanceof InterviewConflictError) {
+    res.status(409).json({ success: false, message: error.message });
+    return;
+  }
   if (error instanceof InterviewNotFoundError) {
     res.status(404).json({ success: false, message: error.message });
     return;
@@ -65,15 +70,11 @@ export const list = async (req: Request, res: Response): Promise<void> => {
   const ownerId = authenticatedOwnerId(req, res);
   if (!ownerId) return;
   try {
-    if (req.query?.page !== undefined || req.query?.status !== undefined) {
-      const input = pageSchema.safeParse({ page: req.query.page ?? 1, status: req.query.status });
-      if (!input.success) return sendValidationError(res, input.error);
-      const data = await interviewPage(ownerId, input.data.page, input.data.status);
-      res.status(200).json({ success: true, data });
-      return;
-    }
-    const interviews = await listInterviews(ownerId);
-    res.status(200).json({ success: true, data: interviews });
+    const input = pageSchema.safeParse(req.query ?? {});
+    if (!input.success) return sendValidationError(res, input.error);
+    const { page, status, limit } = input.data;
+    const data = await interviewPage(ownerId, page, status, limit);
+    res.status(200).json({ success: true, data });
   } catch (error) {
     sendServiceError(res, error);
   }
@@ -134,6 +135,19 @@ export async function invite(req: Request, res: Response) {
     };
     const failure = failures[result];
     res.status(failure.status).json({ success: false, message: failure.message });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+}
+
+export async function regenerate(req: Request, res: Response) {
+  const owner = authenticatedOwnerId(req, res);
+  if (!owner) return;
+  const id = req.params.id;
+  if (typeof id !== "string" || !validId(id)) return sendServiceError(res, new InterviewNotFoundError());
+  try {
+    const data = await regenerateInvitation(owner, id);
+    res.set("Cache-Control", "no-store").json({ success: true, data });
   } catch (error) {
     sendServiceError(res, error);
   }

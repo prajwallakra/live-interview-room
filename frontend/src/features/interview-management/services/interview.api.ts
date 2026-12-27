@@ -41,7 +41,10 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
 export const interviewApi = {
   list: (page: number, status: Filter, signal: AbortSignal) =>
-    request<InterviewPage>(`?page=${page}&status=${status}`, { signal }),
+    request<InterviewPage>(
+      `?page=${page}&limit=6&status=${status === "notStarted" ? "NOT_STARTED" : status}`,
+      { signal },
+    ),
   invite: (id: string, email: string, token: string) =>
     request<{ sent: boolean }>(`/${encodeURIComponent(id)}/send-invitation`, {
       method: "POST",
@@ -52,8 +55,10 @@ export const interviewApi = {
     title: string;
     problemStatement: string;
     durationMinutes: number;
-    programmingLanguage: string;
+    programmingLanguage?: string;
     scheduledAt?: string;
   }) => request<CreatedInterview>("", { method: "POST", body: JSON.stringify(data) }),
+  regenerate: (id: string) =>
+    request<CreatedInterview>(`/${encodeURIComponent(id)}/regenerate-invitation`, { method: "POST" }),
   cancel: (id: string) => request<Interview>(`/${encodeURIComponent(id)}/cancel`, { method: "PATCH" }),
 };

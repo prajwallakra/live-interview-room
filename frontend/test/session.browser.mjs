@@ -68,6 +68,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   const create = (id) =>
     createInterview(String(id), {
       title: "Pairing",
+      problemStatement: "Implement a queue",
       durationMinutes: 30,
       programmingLanguage: "Python",
     });
@@ -109,6 +110,51 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   await first.locator("#password").fill(password);
   await first.getByRole("button", { name: "Sign in", exact: true }).click();
   await dashboard(first);
+  await t.test("dashboard creation, invitation replacement, cancellation and pagination", async () => {
+    const start = first.getByRole("button", { name: "Create Interview", exact: true });
+    await start.click();
+    const dialog = first.getByRole("dialog");
+    await dialog.getByLabel("Interview title").fill("Frontend exercise");
+    await dialog.getByLabel("Problem statement").fill("Implement a search field");
+    await dialog.getByLabel("Programming language").selectOption("TypeScript");
+    await dialog.getByRole("button", { name: "Create Interview" }).click();
+    const original = await dialog.getByLabel("Candidate invitation link").inputValue();
+    await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+    await dialog.getByText(/Link copied|Link selected/).waitFor();
+    await dialog.getByText("Open Interview").click();
+    await first.getByText("Implement a search field").waitFor();
+    assert.equal(await Interview.countDocuments({ title: "Frontend exercise" }), 1);
+    await first.setViewportSize({ width: 375, height: 820 });
+    first.once("dialog", (prompt) => prompt.accept());
+    await first.getByText("Generate replacement link").click();
+    await first.getByText(/New invitation created/).waitFor();
+    const fresh = await first
+      .getByLabel("Candidate invitation link")
+      .filter({ visible: true })
+      .inputValue();
+    assert.ok(fresh !== original);
+    assert.ok(await first.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    first.once("dialog", (prompt) => prompt.accept());
+    await first.getByRole("button", { name: "Cancel interview" }).click();
+    await first.getByText("Invitation revoked").waitFor();
+    assert.equal(
+      await first.getByLabel("Candidate invitation link").filter({ visible: true }).count(),
+      0,
+    );
+    const ended = await create(owner._id);
+    await Interview.updateOne({ _id: ended.id }, { status: "ended" });
+    await Promise.all(Array.from({ length: 5 }, () => create(owner._id)));
+    await first.getByText("Back to interviews").click();
+    await dashboard(first);
+    assert.equal(await first.getByRole("dialog").count(), 0);
+    await first.getByRole("button", { name: "Next" }).click();
+    await first.getByRole("heading", { name: "Frontend exercise", level: 2 }).waitFor();
+    await first.getByRole("button", { name: /Ended/ }).click();
+    assert.ok(await first.getByRole("button", { name: "Replay unavailable" }).isDisabled());
+    await first.getByRole("button", { name: /Live/ }).click();
+    await first.getByText("No interviews in this view").waitFor();
+    await first.setViewportSize({ width: 1280, height: 820 });
+  });
   const saved = await session(first);
   assert.ok(saved);
   const host = await open(own.invitationLink);

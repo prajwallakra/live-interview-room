@@ -2,15 +2,15 @@
 
 ## Existing implementation
 
-The MVP supports authenticated interview creation, owner-scoped listing and detail, cancellation, and one-time invitation-link delivery at creation. The frontend dashboard contains the create form and list, and each owned interview has a details page. Authentication uses the existing `/api/auth` feature; no auth behavior is changed here.
+The MVP supports authenticated interview creation, owner-scoped listing and detail, cancellation, and one-time invitation-link delivery at creation or replacement. The frontend dashboard contains the create form and list, and each owned interview has a details page. Authentication uses the existing `/api/auth` feature; no auth behavior is changed here.
 
 ## Scope and behavior
 
 - Create an interview with a title, problem statement, duration and optional language and scheduling settings. The owner can review the problem from interview details.
 - Copy the link or send it via Brevo from the confirmation dialog. Emailing does not admit a candidate. Whoever redeems the private link first occupies the single candidate slot.
 - Filter and page through interviews created by the authenticated interviewer and open one of their details.
-- Cancel an interview. Its status becomes `cancelled` and the invitation hash is replaced, revoking the issued link; the candidate admission endpoint and Socket.IO reject cancelled records.
-- Creation returns a candidate link once. The invitation secret is cryptographically random, persisted only as a SHA-256 hash, and is not returned by list/detail endpoints.
+- Cancel a Not Started interview. Its status becomes `CANCELLED` and the invitation hash is replaced, revoking the issued link; the candidate admission endpoint and Socket.IO reject cancelled records.
+- Creation returns a candidate link once. If lost or expired, confirm replacement in details to invalidate the previous link and copy or email a fresh one. Admitted candidates cannot be replaced. The invitation secret is cryptographically random, persisted only as a SHA-256 hash, and is not returned by list/detail endpoints.
 - Candidate joining, room collaboration, editing, replay, private notes, and interview status progression are outside this feature.
 
 ## Acceptance

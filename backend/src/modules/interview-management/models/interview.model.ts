@@ -11,6 +11,8 @@ export interface InterviewDocument extends Document {
   durationMinutes: number;
   programmingLanguage: string;
   scheduledAt?: Date;
+  startedAt?: Date;
+  endedAt?: Date;
   invitationTokenHash: string;
   invitationExpiresAt: Date;
   consumedAt?: Date;
@@ -28,15 +30,22 @@ const interviewSchema = new Schema<InterviewDocument>(
       type: Schema.Types.ObjectId,
       ref: "User",
       required: true,
-      index: true,
     },
     title: { type: String, required: true, trim: true, maxlength: 120 },
-    problemStatement: { type: String, trim: true, maxlength: 10000 },
+    problemStatement: { type: String, required: true, trim: true, maxlength: 10000 },
     invitationEmailAt: Date,
     description: { type: String, trim: true, maxlength: 2000 },
     durationMinutes: { type: Number, required: true, min: 1, max: 480 },
-    programmingLanguage: { type: String, required: true, trim: true, maxlength: 40 },
-    scheduledAt: { type: Date },
+    programmingLanguage: {
+      type: String,
+      default: "JavaScript",
+      required: true,
+      trim: true,
+      maxlength: 40,
+    },
+    scheduledAt: Date,
+    startedAt: Date,
+    endedAt: Date,
     invitationTokenHash: { type: String, required: true, unique: true, select: false },
     invitationExpiresAt: { type: Date, required: true },
     consumedAt: Date,
@@ -53,7 +62,8 @@ const interviewSchema = new Schema<InterviewDocument>(
   { timestamps: true },
 );
 
-interviewSchema.index({ interviewerId: 1, createdAt: -1 });
+interviewSchema.index({ interviewerId: 1, createdAt: -1, _id: -1 });
+interviewSchema.index({ interviewerId: 1, status: 1, createdAt: -1, _id: -1 });
 
 const Interview = model<InterviewDocument>("Interview", interviewSchema);
 

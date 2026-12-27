@@ -2,18 +2,42 @@ import { z } from "zod";
 
 export const createInterviewSchema = z.object({
   title: z.string().trim().min(1, "Title is required.").max(120),
-  problemStatement: z.string().trim().min(1).max(10000).optional(),
+  problemStatement: z.string().trim().min(1, "Problem statement is required.").max(10000),
   description: z.string().trim().max(2000).optional(),
   durationMinutes: z.number().int().min(1).max(480),
-  programmingLanguage: z.string().trim().min(1).max(40),
+  programmingLanguage: z.string().trim().min(1).max(40).default("JavaScript"),
   scheduledAt: z.iso.datetime({ offset: true }).optional(),
 });
 
 export type CreateInterviewInput = z.infer<typeof createInterviewSchema>;
 
 export const pageSchema = z.object({
-  page: z.coerce.number().int().min(1).max(100000),
-  status: z.enum(["all", "scheduled", "live", "ended"]).default("all"),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(6),
+  status: z
+    .enum([
+      "all",
+      "scheduled",
+      "live",
+      "ended",
+      "cancelled",
+      "NOT_STARTED",
+      "LIVE",
+      "ENDED",
+      "CANCELLED",
+    ])
+    .default("all")
+    .transform((value) => {
+      const aliases = {
+        NOT_STARTED: "scheduled",
+        LIVE: "live",
+        ENDED: "ended",
+        CANCELLED: "cancelled",
+      } as const;
+      return value === "NOT_STARTED" || value === "LIVE" || value === "ENDED" || value === "CANCELLED"
+        ? aliases[value]
+        : value;
+    }),
 });
 
 export const invitationSchema = z.strictObject({

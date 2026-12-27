@@ -12,6 +12,18 @@ export class InterviewNotFoundError extends Error {
   }
 }
 
+const apiStatus = {
+  scheduled: "NOT_STARTED",
+  live: "LIVE",
+  ended: "ENDED",
+  cancelled: "CANCELLED",
+} as const;
+export class InterviewConflictError extends Error {}
+
+function invitationExpiry(start?: Date) {
+  return new Date(Math.max(Date.now(), start?.getTime() ?? 0) + 86400000);
+}
+
 export interface InterviewView {
   id: string;
   title: string;
@@ -22,7 +34,11 @@ export interface InterviewView {
   durationMinutes: number;
   programmingLanguage: string;
   scheduledAt?: Date;
-  status: InterviewDocument["status"];
+  status: (typeof apiStatus)[InterviewDocument["status"]];
+  invitationExpiresAt: Date;
+  consumedAt?: Date;
+  startedAt?: Date;
+  endedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -37,7 +53,11 @@ const toView = (interview: InterviewDocument): InterviewView => {
     title: interview.title,
     durationMinutes: interview.durationMinutes,
     programmingLanguage: interview.programmingLanguage,
-    status: interview.status,
+    status: apiStatus[interview.status],
+    invitationExpiresAt: interview.invitationExpiresAt,
+    ...(interview.consumedAt && { consumedAt: interview.consumedAt }),
+    ...(interview.startedAt && { startedAt: interview.startedAt }),
+    ...(interview.endedAt && { endedAt: interview.endedAt }),
     invitationStatus: ["cancelled", "ended"].includes(interview.status)
       ? "revoked"
       : interview.consumedAt
@@ -65,14 +85,14 @@ const createUniqueInterview = async (
       const interview = await Interview.create({
         interviewerId: new Types.ObjectId(interviewerId),
         title: input.title,
-        ...(input.problemStatement ? { problemStatement: input.problemStatement } : {}),
+        problemStatement: input.problemStatement,
         durationMinutes: input.durationMinutes,
         programmingLanguage: input.programmingLanguage,
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.scheduledAt ? { scheduledAt: new Date(input.scheduledAt) } : {}),
         invitationTokenHash: hashToken(token),
-        invitationExpiresAt: new Date(
-          Math.max(Date.now(), input.scheduledAt ? Date.parse(input.scheduledAt) : 0) + 86400000,
+        invitationExpiresAt: invitationExpiry(
+          input.scheduledAt ? new Date(input.scheduledAt) : undefined,
         ),
         status: "scheduled",
       });
@@ -106,13 +126,36 @@ export function invitationUrl(token: string) {
   return `${appUrl}/join/${token}`;
 }
 
-export const listInterviews = async (interviewerId: string): Promise<InterviewView[]> => {
-  const interviews = await Interview.find({ interviewerId })
-    .select("-invitationTokenHash")
-    .sort({ createdAt: -1 })
-    .exec();
-  return interviews.map(toView);
-};
+export async function regenerateInvitation(
+  interviewerId: string,
+  interviewId: string,
+): Promise<CreatedInterview> {
+  const owner = { _id: interviewId, interviewerId };
+  const current = await Interview.findOne(owner).select("scheduledAt +invitationTokenHash");
+  if (!current) throw new InterviewNotFoundError();
+  const token = randomBytes(32).toString("base64url");
+  // Compare the previous digest and the reservation in the same write as rotation.
+  const updated = await Interview.findOneAndUpdate(
+    {
+      ...owner,
+      status: "scheduled",
+      consumedAt: { $exists: false },
+      invitationTokenHash: current.invitationTokenHash,
+    },
+    {
+      $set: {
+        invitationTokenHash: hashToken(token),
+        invitationExpiresAt: invitationExpiry(current.scheduledAt),
+      },
+    },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (!updated)
+    throw new InterviewConflictError(
+      "This invitation changed or is no longer replaceable. Refresh the interview.",
+    );
+  return { ...toView(updated), invitationLink: invitationUrl(token) };
+}
 
 export const getInterview = async (
   interviewerId: string,
@@ -130,7 +173,7 @@ export const cancelInterview = async (
   interviewId: string,
 ): Promise<InterviewView> => {
   const interview = await Interview.findOneAndUpdate(
-    { _id: interviewId, interviewerId, status: { $in: ["scheduled", "cancelled"] } },
+    { _id: interviewId, interviewerId, status: "scheduled" },
     {
       $unset: { guestHash: 1 },
       $set: {
@@ -142,30 +185,43 @@ export const cancelInterview = async (
   )
     .select("-invitationTokenHash")
     .exec();
-  if (!interview) throw new InterviewNotFoundError();
-  return toView(interview);
+  if (interview) return toView(interview);
+  const current = await getInterview(interviewerId, interviewId);
+  if (current.status === "CANCELLED") return current;
+  throw new InterviewConflictError("Only interviews that have not started can be cancelled.");
 };
 
 export async function interviewPage(
   interviewerId: string,
   page: number,
-  status: "all" | "scheduled" | "live" | "ended",
+  status: "all" | InterviewDocument["status"],
+  limit: number,
 ) {
-  const pageSize = 6;
-  const counts = { all: 0, scheduled: 0, live: 0, ended: 0 };
+  const counts = { all: 0, scheduled: 0, live: 0, ended: 0, cancelled: 0 };
   const groups = await Interview.aggregate<{ _id: string; count: number }>([
     { $match: { interviewerId: new Types.ObjectId(interviewerId) } },
     { $group: { _id: "$status", count: { $sum: 1 } } },
   ]);
   for (const { _id, count } of groups) {
     counts.all += count;
-    if (_id === "scheduled" || _id === "live" || _id === "ended") counts[_id] = count;
+    if (_id === "scheduled" || _id === "live" || _id === "ended" || _id === "cancelled")
+      counts[_id] = count;
   }
-  const current = Math.min(page, Math.max(1, Math.ceil(counts[status] / pageSize)));
+  const current = Math.min(page, Math.max(1, Math.ceil(counts[status] / limit)));
   const items = await Interview.find({ interviewerId, ...(status === "all" ? {} : { status }) })
     .select({ description: 0, problemStatement: 0 })
     .sort({ createdAt: -1, _id: -1 })
-    .skip((current - 1) * pageSize)
-    .limit(pageSize);
-  return { items: items.map(toView), counts, page: current, pageSize };
+    .skip((current - 1) * limit)
+    .limit(limit);
+  const { scheduled, ...rest } = counts;
+  return {
+    items: items.map(toView),
+    counts: { ...rest, notStarted: scheduled },
+    pagination: {
+      page: current,
+      limit,
+      total: counts[status],
+      totalPages: Math.ceil(counts[status] / limit),
+    },
+  };
 }

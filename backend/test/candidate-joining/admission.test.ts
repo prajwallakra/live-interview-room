@@ -64,6 +64,7 @@ test(
     const create = () =>
       createInterview(owner, {
         title: "Pairing",
+        problemStatement: "Implement a queue",
         programmingLanguage: "JavaScript",
         durationMinutes: 45,
       });
@@ -126,7 +127,7 @@ test(
         await cancel(cancelled.id);
         const second = await (await request("?page=2&status=scheduled")).json();
         assert.equal(second.data.items.length, 1);
-        assert.deepEqual(second.data.counts, { all: 8, scheduled: 7, live: 0, ended: 0 });
+        assert.deepEqual(second.data.counts, { all: 8, notStarted: 7, live: 0, ended: 0, cancelled: 1 });
         assert.equal((await request("?page=-1")).status, 400);
         assert.equal((await request("?status=invalid")).status, 400);
         assert.equal(
@@ -172,6 +173,88 @@ test(
         assert.equal(view.data.invitationStatus, "consumed");
         assert.ok(!JSON.stringify(view).includes(token));
         assert.ok(!("guestHash" in view.data || "invitationTokenHash" in view.data));
+      },
+    );
+
+    await t.test(
+      "management endpoints enforce owner, lifecycle, pagination and one-time link visibility",
+      async () => {
+        const id = new Types.ObjectId().toString();
+        const api = (path: string, method = "GET", body?: object, user = id) =>
+          fetch(url + "/api/interviews" + path, {
+            method,
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + sign(user) },
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          });
+        const input = { title: "First", durationMinutes: 30, problemStatement: "Sort values" };
+        const first = await api("", "POST", input);
+        assert.equal(first.status, 201);
+        const a = (await first.json()).data;
+        const b = (await (await api("", "POST", { ...input, title: "Second" })).json()).data;
+        assert.equal(a.status, "NOT_STARTED");
+        assert.equal(a.programmingLanguage, "JavaScript");
+        assert.notEqual(a.invitationLink, b.invitationLink);
+        assert.ok(new Date(a.invitationExpiresAt).getTime() > Date.now());
+        const list = (await (await api("?page=1&limit=1&status=NOT_STARTED")).json()).data;
+        assert.deepEqual(list.pagination, { page: 1, limit: 1, total: 2, totalPages: 2 });
+        assert.equal(list.items[0].id, b.id);
+        assert.equal((await (await api("?page=2&limit=1")).json()).data.items[0].id, a.id);
+        assert.equal((await api("?limit=51")).status, 400);
+        assert.equal((await api("?limit=0")).status, 400);
+        const path = "/" + a.id;
+        const regen = path + "/regenerate-invitation";
+        for (const [route, method] of [
+          [path, "GET"],
+          [path + "/cancel", "PATCH"],
+          [regen, "POST"],
+        ] as const) {
+          assert.equal((await api(route, method, undefined, owner)).status, 404);
+        }
+        const detail = (await (await api(path)).json()).data;
+        assert.equal(detail.problemStatement, input.problemStatement);
+        for (const view of [detail, list.items[0], a]) {
+          assert.ok(!("invitationTokenHash" in view || "guestHash" in view));
+        }
+        assert.ok(!detail.invitationLink && !list.items[0].invitationLink);
+        await Interview.updateOne({ _id: a.id }, { invitationExpiresAt: new Date(0) });
+        const renewed = await api(regen, "POST");
+        assert.equal(renewed.status, 200);
+        const fresh = (await renewed.json()).data;
+        assert.ok(!("invitationTokenHash" in fresh));
+        assert.equal((await join(a.invitationLink)).status, 410);
+        assert.equal((await join(fresh.invitationLink)).status, 201);
+        assert.equal((await api(regen, "POST")).status, 409);
+        assert.equal((await api(path + "/cancel", "PATCH")).status, 200);
+        assert.equal((await api(regen, "POST")).status, 409);
+        for (const status of ["live", "ended"]) {
+          await Interview.updateOne({ _id: b.id }, { status });
+          const filtered = (await (await api("?status=" + status.toUpperCase())).json()).data;
+          assert.equal(filtered.items[0].status, status.toUpperCase());
+          assert.equal((await api("/" + b.id + "/cancel", "PATCH")).status, 409);
+          assert.equal((await api("/" + b.id + "/regenerate-invitation", "POST")).status, 409);
+        }
+      },
+    );
+
+    await t.test(
+      "replacement and admission cannot both succeed with the original invitation",
+      async () => {
+        const item = await create();
+        const [rotation, admission] = await Promise.all([
+          fetch(url + "/api/interviews/" + item.id + "/regenerate-invitation", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + sign(owner) },
+          }),
+          join(item.invitationLink),
+        ]);
+        if (rotation.status === 200) {
+          assert.equal(admission.status, 410);
+          assert.equal((await join((await rotation.json()).data.invitationLink)).status, 201);
+        } else {
+          assert.equal(rotation.status, 409);
+          assert.equal(admission.status, 201);
+        }
+        assert.equal((await join(item.invitationLink)).status, 410);
       },
     );
 

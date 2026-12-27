@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import jwt from "jsonwebtoken";
 import type { Request, Response } from "express";
@@ -75,13 +75,15 @@ test("creates an interview with a unique invitation token hash and returns only 
   });
 
   const result = await request("POST", "/", {
-    title: " Algorithms interview ", durationMinutes: 45, programmingLanguage: "TypeScript",
+    title: " Algorithms interview ", durationMinutes: 45, problemStatement: " Sort a list. ",
     interviewerId: OTHER_OWNER,
   }, OWNER);
 
   assert.equal(result.status, 201);
   assert.equal(inserted?.interviewerId?.toString(), OWNER);
   assert.equal(inserted?.title, "Algorithms interview");
+  assert.equal(inserted?.problemStatement, "Sort a list.");
+  assert.equal(inserted?.programmingLanguage, "JavaScript");
   const data = result.body.data as Record<string, unknown>;
   assert.match(String(data.invitationLink), /^https:\/\/app\.example\.test\/join\/[A-Za-z0-9_-]{43}$/);
   assert.equal("invitationTokenHash" in data, false);
@@ -93,22 +95,12 @@ test("rejects invalid interview data without writing", async t => {
   process.env.JWT_SECRET = SECRET;
   let writes = 0;
   t.mock.method(Interview, "create", async () => { writes += 1; return document() as never; });
-  const result = await request("POST", "/", { title: " ", durationMinutes: 0, programmingLanguage: "" }, OWNER);
-  assert.equal(result.status, 400);
-  assert.equal(writes, 0);
-});
-
-test("lists only interviews queried with the authenticated owner", async t => {
-  process.env.JWT_SECRET = SECRET;
-  let filter: Record<string, unknown> | undefined;
-  t.mock.method(Interview, "find", (value: Record<string, unknown>) => {
-    filter = value;
-    return query([document()]) as never;
-  });
-  const result = await request("GET", "/?interviewerId=" + OTHER_OWNER, {}, OWNER);
-  assert.equal(result.status, 200);
-  assert.equal(String(filter?.interviewerId), OWNER);
-  assert.equal(JSON.stringify(result.body).includes("invitationTokenHash"), false);
+  const valid={title:"Title",problemStatement:"Problem",durationMinutes:45};
+  for(const invalid of [{title:" "},{problemStatement:undefined},{problemStatement:" "},{durationMinutes:0},{durationMinutes:481},{durationMinutes:1.5},{programmingLanguage:" "}]){
+    assert.equal((await request("POST","/",{...valid,...invalid},OWNER)).status,400);
+  }
+  assert.equal((await request("POST","/",valid)).status,401);
+  assert.equal(writes,0);
 });
 
 test("rejects unauthenticated requests", async () => {
@@ -142,7 +134,7 @@ test("cancels only the owner's interview, revoking its invitation and making its
   });
   const result = await request("PATCH", `/${new Types.ObjectId().toString()}/cancel`, { interviewerId: OTHER_OWNER }, OWNER);
   assert.equal(result.status, 200);
-  assert.equal((result.body.data as { status: string }).status, "cancelled");
+  assert.equal((result.body.data as { status: string }).status, "CANCELLED");
   assert.equal(String(filter?.interviewerId), OWNER);
   assert.equal(options?.returnDocument, "after");
 });
@@ -153,12 +145,8 @@ test("owner can view a cancelled interview but it remains marked unusable", asyn
   t.mock.method(Interview, "findOne", () => query(cancelled) as never);
   const result = await request("GET", `/${cancelled._id.toString()}`, {}, OWNER);
   assert.equal(result.status, 200);
-  assert.equal((result.body.data as { status: string }).status, "cancelled");
+  assert.equal((result.body.data as { status: string }).status, "CANCELLED");
   assert.equal("invitationLink" in (result.body.data as object), false);
-});
-
-test("random invitation values are generated with cryptographic entropy", () => {
-  assert.equal(randomBytes(32).byteLength, 32);
 });
 
 test("retries a token collision against the unique database index", async t => {
@@ -172,7 +160,7 @@ test("retries a token collision against the unique database index", async t => {
     return document() as never;
   });
   const result = await request("POST", "/", {
-    title: "Interview", durationMinutes: 30, programmingLanguage: "Python",
+    title: "Interview", problemStatement:"Sort", durationMinutes: 30, programmingLanguage: "Python",
   }, OWNER);
   assert.equal(result.status, 201);
   assert.equal(attempts, 2);

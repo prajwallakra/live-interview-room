@@ -1,3 +1,4 @@
+import { InvitationPanel } from "./invitation-panel";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Icon } from "@/shared/components/icon";
@@ -27,8 +28,8 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
     if (busy) return;
     const form = new FormData(event.currentTarget);
     const value = (key: string) => String(form.get(key) || "").trim();
-    if (!value("title") || !value("problemStatement") || !value("programmingLanguage")) {
-      setError("Enter a title, problem statement and programming language.");
+    if (!value("title") || !value("problemStatement")) {
+      setError("Enter a title and problem statement.");
       return;
     }
     setBusy(true);
@@ -73,7 +74,23 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
         </button>
       </div>
       {interview ? (
-        <Invitation interview={interview} close={close} busy={busy} setBusy={setBusy} />
+        <>
+          <InvitationPanel interview={interview} busy={busy} setBusy={setBusy} />
+          <div className="mt-6 flex flex-wrap justify-between gap-4 border-t border-slate-200 pt-5 text-sm font-semibold">
+            <button disabled={busy} onClick={close}>
+              Back to Dashboard
+            </button>
+            {!busy && (
+              <Link
+                onNavigate={close}
+                className="text-link flex items-center gap-1"
+                href={`/interviews/${interview.id}`}
+              >
+                Open Interview <Icon name="arrow" />
+              </Link>
+            )}
+          </div>
+        </>
       ) : (
         <>
           <p className="mt-1 text-sm text-slate-600">Set up a coding session for one candidate.</p>
@@ -99,31 +116,46 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
                 required
               />
             </label>
-            <label>
-              Duration (minutes)
-              <input
-                className={field}
-                name="durationMinutes"
-                type="number"
-                defaultValue="45"
-                min="1"
-                max="480"
-                required
-              />
-            </label>
-            <details>
-              <summary className="cursor-pointer text-sm font-semibold text-blue-700">
-                Language and scheduling
-              </summary>
-              <label className="mt-4">
-                Language
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label>
+                Duration (minutes)
                 <input
-                  name="programmingLanguage"
-                  defaultValue="JavaScript"
-                  maxLength={40}
                   className={field}
+                  name="durationMinutes"
+                  type="number"
+                  defaultValue="45"
+                  min="1"
+                  max="480"
+                  required
                 />
               </label>
+              <label>
+                Programming language
+                <select name="programmingLanguage" className={field} defaultValue="JavaScript">
+                  {[
+                    "JavaScript",
+                    "TypeScript",
+                    "Python",
+                    "Java",
+                    "C++",
+                    "C",
+                    "C#",
+                    "Go",
+                    "Rust",
+                    "Ruby",
+                    "PHP",
+                    "Kotlin",
+                    "Swift",
+                  ].map((language) => (
+                    <option key={language}>{language}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <details>
+              <summary className="cursor-pointer text-sm font-semibold text-blue-700">
+                Schedule for later
+              </summary>
               <label className="mt-4">
                 Scheduled start (optional, local time)
                 <input name="scheduledAt" type="datetime-local" className={field} />
@@ -146,114 +178,5 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
         </>
       )}
     </dialog>
-  );
-}
-
-function Invitation({
-  interview,
-  close,
-  busy,
-  setBusy,
-}: {
-  interview: CreatedInterview;
-  close: () => void;
-  busy: boolean;
-  setBusy: (value: boolean) => void;
-}) {
-  const [copy, setCopy] = useState("");
-  const [sent, setSent] = useState("");
-  const [error, setError] = useState("");
-  const link = useRef<HTMLInputElement>(null);
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(interview.invitationLink);
-      setCopy("Link copied.");
-    } catch {
-      link.current?.select();
-      setCopy("Link selected. Copy it manually.");
-    }
-  }
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy) return;
-    const email = String(new FormData(event.currentTarget).get("email")).trim();
-    setError("");
-    setSent("");
-    setBusy(true);
-    try {
-      const token = new URL(interview.invitationLink).pathname.split("/").pop()!;
-      await interviewApi.invite(interview.id, email, token);
-      setSent("Invitation queued for " + email + ".");
-    } catch (error) {
-      setError(message(error));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <>
-      <p className="mt-2 text-sm leading-6 text-slate-600">
-        This link admits one candidate. Copy or email it before closing this window. It won’t be shown
-        again.
-      </p>
-      <div className="mt-6 rounded-xl bg-blue-50 p-4">
-        <label htmlFor="invite">Candidate invitation link</label>
-        <div className="mt-2 flex items-center gap-3">
-          <input
-            id="invite"
-            ref={link}
-            readOnly
-            value={interview.invitationLink}
-            onFocus={(event) => event.target.select()}
-            className="min-w-0 flex-1 rounded-lg border border-blue-100 bg-white p-3 text-sm"
-          />
-          <button onClick={copyLink} className="text-link flex items-center gap-1">
-            <Icon name="copy" />
-            Copy
-          </button>
-        </div>
-        <p className="notice" role="status">
-          {copy}
-        </p>
-      </div>
-      <form onSubmit={send} className="mt-6 gap-3">
-        <label>
-          Candidate email (optional)
-          <input
-            required
-            type="email"
-            name="email"
-            placeholder="candidate@example.com"
-            maxLength={254}
-            className={field}
-            readOnly={busy}
-          />
-        </label>
-        <button className="primary" disabled={busy}>
-          <Icon name="email" />
-          {busy ? "Sending…" : "Send Invitation"}
-        </button>
-        {sent && (
-          <p role="status" className="notice wrap-anywhere">
-            {sent}
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-      </form>
-      <div className="mt-6 flex flex-wrap justify-between gap-4 border-t border-slate-200 pt-5 text-sm font-semibold">
-        <button onClick={close} disabled={busy}>
-          Back to Dashboard
-        </button>
-        {!busy && (
-          <Link className="text-link flex items-center gap-1" href={`/interviews/${interview.id}`}>
-            Open Interview <Icon name="arrow" />
-          </Link>
-        )}
-      </div>
-    </>
   );
 }

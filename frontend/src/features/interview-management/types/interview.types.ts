@@ -8,7 +8,11 @@ export interface Interview {
   durationMinutes: number;
   programmingLanguage: string;
   scheduledAt?: string;
-  status: "scheduled" | "live" | "ended" | "cancelled";
+  status: "NOT_STARTED" | "LIVE" | "ENDED" | "CANCELLED";
+  invitationExpiresAt?: string;
+  consumedAt?: string;
+  startedAt?: string;
+  endedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -17,10 +21,9 @@ export interface CreatedInterview extends Interview {
   invitationLink: string;
 }
 
-export type Filter = "all" | Exclude<Interview["status"], "cancelled">;
+export type Filter = "all" | "notStarted" | "live" | "ended";
 export interface InterviewPage {
   items: Interview[];
-  counts: Record<Filter, number>;
-  page: number;
-  pageSize: number;
+  counts: Record<Filter | "cancelled", number>;
+  pagination: { page: number; limit: number; total: number; totalPages: number };
 }

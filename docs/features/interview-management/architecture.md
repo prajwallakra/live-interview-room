@@ -13,6 +13,12 @@ Interviewer identity comes from the existing User model and JWT middleware (`req
 - The service scopes lists by owner and item operations by both interview ID and owner.
 - Safe DTO mapping is explicit; persistence documents are not serialized directly.
 
+## Data compatibility and concurrency
+
+The service maps MongoDB values `scheduled`, `live`, `ended`, and `cancelled` to API statuses `NOT_STARTED`, `LIVE`, `ENDED`, and `CANCELLED`. This preserves existing admission and room queries. Optional startedAt and endedAt are reserved for future transitions. New interviews require a problem statement. Older records remain readable.
+
+Compound indexes start with interviewerId and optionally status, followed by descending createdAt and _id for deterministic paging. Link replacement matches the owner, current digest, scheduled status and absence of consumedAt in one atomic update. If candidate admission wins, replacement fails. If replacement wins, the old token no longer matches. The frontend shares a copy and email panel between creation and replacement and keeps the returned link in component state.
+
 ## Tests and limits
 
 Backend route tests exercise validation, JWT enforcement, owner scoping, create, list, cancellation, and safe token output. See [candidate admission](../candidate-joining/architecture.md) for single-use redemption, room access and the integration test setup.
