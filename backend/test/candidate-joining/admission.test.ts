@@ -1,5 +1,7 @@
+import { interviewClock } from "../../src/modules/interview-timer/utils/deadline.js";
 import {
   openDocument,
+  setEnding,
   closeDocument,
 } from "../../src/modules/live-collaboration/sockets/document.socket.js";
 import { saveDocument } from "../../src/modules/live-collaboration/services/snapshots.js";
@@ -20,7 +22,7 @@ import admissionRoutes from "../../src/modules/candidate-joining/routes/admissio
 import User from "../../src/modules/authentication/models/user.model.js";
 import Interview from "../../src/modules/interview-management/models/interview.model.js";
 import routes from "../../src/modules/interview-management/routes/interview.routes.js";
-import { createInterview } from "../../src/modules/interview-management/services/interview.service.js";
+import { createInterview, transitionInterview } from "../../src/modules/interview-management/services/interview.service.js";
 import { hashToken } from "../../src/shared/utils/token.js";
 
 const owner = new Types.ObjectId().toString();
@@ -831,6 +833,304 @@ test(
         assert.equal((await Interview.findById(item.id).orFail()).programmingLanguage, "Swift");
       },
     );
+
+    for (const lateCommit of [false, true]) {
+      await t.test("ambiguous end stays frozen until " + (lateCommit ? "late commit reconciliation" : "guarded retry"), async (t) => {
+        const item = await create();
+        await submit(item.invitationLink, { guestToken: credential(), displayName: "Sam" });
+        await transition(item.id, "start");
+        const auth = { interviewId: item.id, accessToken: sign(owner) };
+        const host = await connect(auth);
+        const session = await openDocument(rooms, item.id);
+        const revision = await session.writer.flush();
+        const destroyed = t.mock.method(session.document, "destroy");
+        const failure = t.mock.method(Interview, "findOneAndUpdate", async () => {
+          throw new mongoose.mongo.MongoNetworkError("Lost response");
+        });
+        const response = await transition(item.id, "end");
+        failure.mock.restore();
+        assert.equal(response.status, 503);
+        assert.match((await response.json()).message, /read-only/);
+        assert.equal((await Interview.findById(item.id).orFail()).status, "live");
+        assert.equal(destroyed.mock.callCount(), 0);
+        const other = await connect(auth);
+        const sync = await other.timeout(2000).emitWithAck("doc:sync", { stateVector: new Uint8Array([0]) });
+        assert.ok(sync.readOnly);
+        const doc = new Y.Doc();
+        Y.applyUpdate(doc, sync.update);
+        doc.getText("code").insert(0, "late");
+        const write = await other.timeout(2000).emitWithAck("doc:update", { update: Y.encodeStateAsUpdate(doc) });
+        assert.equal(write.error, "forbidden");
+        doc.destroy();
+        const change = await host.timeout(2000).emitWithAck("workspace:language", { language: "Go" });
+        assert.equal(change.error, "forbidden");
+        assert.equal(await session.writer.flush(), revision);
+        if (lateCommit) {
+          // Simulate the original guarded operation committing after the provisional read.
+          await transitionInterview(owner, item.id, "end", revision);
+        }
+        assert.equal((await transition(item.id, "end", sign(String(new Types.ObjectId())))).status, 404);
+        const closed = Promise.all([host, other].map(disconnectedFrom));
+        assert.equal((await transition(item.id, "end")).status, 200);
+        await closed;
+        assert.equal(destroyed.mock.callCount(), 1);
+        const row = await Interview.findById(item.id).select("+snapshotRevision").orFail();
+        assert.equal(row.status, "ended");
+        assert.equal(row.snapshotRevision, revision);
+      });
+    }
+
+    await t.test("a definite conditional miss allows another edit before the deadline", async (t) => {
+      const item = await create();
+      await submit(item.invitationLink, { guestToken: credential(), displayName: "Sam" });
+      await transition(item.id, "start");
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const miss = t.mock.method(Interview, "findOneAndUpdate", async () => null);
+      assert.equal((await transition(item.id, "end")).status, 409);
+      miss.mock.restore();
+      const rejected = new mongoose.mongo.MongoServerError({ message: "Rejected write" });
+      rejected.addErrorLabel("NoWritesPerformed");
+      const noWrite = t.mock.method(Interview, "findOneAndUpdate", async () => { throw rejected; });
+      assert.equal((await transition(item.id, "end")).status, 500);
+      noWrite.mock.restore();
+      assert.ok((await host.timeout(2000).emitWithAck("workspace:language", { language: "Go" })).ok);
+      assert.equal((await transition(item.id, "end")).status, 200);
+    });
+
+    await t.test("a failed end notification still releases the saved session and disconnects both roles", async (t) => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "Sam" });
+      await transition(item.id, "start");
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const guest = await connect({ interviewId: item.id, guestToken });
+      const session = await openDocument(rooms, item.id);
+      const destroyed = t.mock.method(session.document, "destroy");
+      const closed = Promise.all([host, guest].map(disconnectedFrom));
+      const notification = t.mock.method(rooms, "to", () => {
+        throw new Error("Injected room notification failure");
+      });
+      assert.equal((await transition(item.id, "end")).status, 200);
+      await closed;
+      assert.equal(notification.mock.callCount(), 1);
+      assert.equal(session.writer.state, "saved");
+      assert.equal(destroyed.mock.callCount(), 1);
+      assert.equal((await Interview.findById(item.id).orFail()).status, "ended");
+    });
+
+    await t.test("deadline crossing during Yjs and language validation prevents either commit", async (t) => {
+      const item = await create();
+      await submit(item.invitationLink, { guestToken: credential(), displayName: "Sam" });
+      await transition(item.id, "start");
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const session = await openDocument(rooms, item.id);
+      const revision = await session.writer.flush();
+      const sync = await host.timeout(2000).emitWithAck("doc:sync", { stateVector: new Uint8Array([0]) });
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, sync.update);
+      doc.getText("code").insert(0, "too late");
+      const before = session.document.snapshot();
+      let checks = 0;
+      t.mock.method(interviewClock, "check", () => ({
+        state: ++checks === 1 ? "running" : "expired",
+      }));
+      const reply = await host.timeout(2000).emitWithAck("doc:update", { update: Y.encodeStateAsUpdate(doc) });
+      assert.equal(reply.error, "forbidden");
+      assert.equal(checks, 2);
+      assert.deepEqual(session.document.snapshot(), before);
+      checks = 0;
+      const language = await host.timeout(2000).emitWithAck("workspace:language", { language: "Go" });
+      assert.equal(language.error, "forbidden");
+      assert.equal(checks, 2);
+      assert.equal(session.language, "JavaScript");
+      assert.equal(await session.writer.flush(), revision);
+      assert.equal((await transition(item.id, "end")).status, 200);
+      doc.destroy();
+    });
+
+    await t.test("timer sync is live-only, server-owned and restored on reconnect", async (t) => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "Sam" });
+      const auth = { interviewId: item.id, guestToken };
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const guest = await connect(auth);
+      const nextTimer = (socket: Socket) =>
+        new Promise<{ deadline: number; serverNow: number | null; phase: string; readOnly: boolean }>(
+          (resolve) => socket.once("timer:sync", resolve),
+        );
+      const first = Promise.all([nextTimer(host), nextTimer(guest)]);
+      guest.emit("timer:sync", { deadline: 1, role: "interviewer", interviewId: owner });
+      const { data } = await (await transition(item.id, "start")).json();
+      const deadline = Date.parse(data.startedAt) + data.durationMinutes * 60_000;
+      const [a, b] = await first;
+      assert.deepEqual(a, b);
+      assert.equal(a.deadline, deadline);
+      assert.equal(a.phase, "running");
+      assert.equal(a.readOnly, false);
+      assert.ok(a.serverNow && a.serverNow < deadline);
+      assert.deepEqual(Object.keys(a).sort(), ["deadline", "phase", "readOnly", "serverNow"]);
+      await assert.rejects(connect({ interviewId: item.id, accessToken: sign(new Types.ObjectId().toString()) }));
+      const departed = nextTimer(host);
+      guest.disconnect();
+      await departed;
+      const socket = io(url, { auth, transports: ["websocket"], reconnection: false });
+      sockets.push(socket);
+      assert.equal((await nextTimer(socket)).deadline, deadline);
+      const peer = rooms.sockets.sockets.get(socket.id!)!;
+      let phase = "running";
+      let now = deadline - 5000;
+      t.mock.method(interviewClock, "check", () =>
+        phase === "unavailable" ? { state: phase } : { state: phase, serverNow: now },
+      );
+      for (phase of ["unavailable", "uncertain", "running", "expired"]) {
+        now += 100;
+        const tick = nextTimer(socket);
+        peer.conn.emit("heartbeat");
+        assert.deepEqual(await tick, {
+          deadline, phase, serverNow: phase === "unavailable" ? null : now, readOnly: phase !== "running",
+        });
+      }
+      phase = "running";
+      const frozen = nextTimer(socket);
+      setEnding(rooms, item.id, "saving");
+      assert.equal((await frozen).phase, "finalizing");
+      const during = nextTimer(socket);
+      peer.conn.emit("heartbeat");
+      assert.equal((await during).readOnly, true);
+      setEnding(rooms, item.id, false);
+      assert.equal((await transition(item.id, "end")).status, 200);
+    });
+
+    await t.test("only running clocks permit writes, while authorized peers can still sync", async (t) => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "Sam" });
+      const { data } = await (await transition(item.id, "start")).json();
+      const deadline = Date.parse(data.startedAt) + data.durationMinutes * 60_000;
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const guest = await connect({ interviewId: item.id, guestToken });
+      const session = await openDocument(rooms, item.id);
+      assert.equal(session.deadline, deadline);
+      const sync = (socket: Socket) =>
+        socket.timeout(2000).emitWithAck("doc:sync", { stateVector: new Uint8Array([0]) });
+      const change = (socket: Socket, language: string) =>
+        socket.timeout(2000).emitWithAck("workspace:language", { language });
+      const write = (update: Uint8Array) => guest.timeout(2000).emitWithAck("doc:update", { update });
+      let now = deadline - 1;
+      let status = "running";
+      t.mock.method(interviewClock, "check", (value: number) => {
+        assert.equal(value, deadline);
+        return { state: status, serverNow: now, remainingMs: Math.max(0, deadline - now) };
+      });
+      const refresh = t.mock.method(interviewClock, "refreshIfNeeded");
+      const peer = rooms.sockets.sockets.get(guest.id!)!;
+      peer.conn.emit("heartbeat");
+      assert.equal(refresh.mock.callCount(), 1);
+      const doc = new Y.Doc();
+      const initial = await sync(guest);
+      assert.equal(initial.readOnly, false);
+      Y.applyUpdate(doc, initial.update);
+      doc.getText("code").insert(0, "accepted");
+      assert.ok((await write(Y.encodeStateAsUpdate(doc))).ok);
+      assert.equal((await change(guest, "Go")).error, "forbidden");
+      assert.ok((await change(host, "Go")).ok);
+      const revision = await session.writer.flush();
+      doc.getText("code").insert(0, "late");
+      const late = Y.encodeStateAsUpdate(doc);
+      for (status of ["unavailable", "uncertain", "expired", "expired"]) {
+        now = status === "expired" ? now + 1 : deadline - 1;
+        assert.equal((await write(late)).error, "forbidden");
+        assert.equal((await change(host, "Rust")).error, "forbidden");
+        const result = await sync(guest);
+        assert.equal(result.readOnly, true);
+        const view = new Y.Doc();
+        Y.applyUpdate(view, result.update);
+        assert.equal(view.getText("code").toString(), "accepted" + starterCode("JavaScript"));
+        view.destroy();
+      }
+      assert.equal(await session.writer.flush(), revision);
+      assert.equal(session.language, "Go");
+      assert.equal(refresh.mock.callCount(), 1);
+      assert.equal((await transition(item.id, "end")).status, 200);
+      const row = await Interview.findById(item.id).select("+snapshotRevision").orFail();
+      assert.equal(row.snapshotRevision, revision);
+      doc.destroy();
+    });
+
+    await t.test("an overdue persisted live room reopens read-only without timer registration", async () => {
+      const item = await create();
+      await submit(item.invitationLink, { guestToken: credential(), displayName: "Sam" });
+      await transition(item.id, "start");
+      const session = await openDocument(rooms, item.id);
+      const revision = await session.writer.flush();
+      closeDocument(rooms, item.id);
+      await Interview.updateOne({ _id: item.id }, { $set: { startedAt: new Date(0) } });
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const sync = await host.timeout(2000).emitWithAck("doc:sync", {
+        stateVector: new Uint8Array([0]),
+      });
+      assert.ok(sync.ok && sync.readOnly);
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, sync.update);
+      doc.getText("code").insert(0, "late");
+      const reply = await host.timeout(2000).emitWithAck("doc:update", {
+        update: Y.encodeStateAsUpdate(doc),
+      });
+      assert.equal(reply.error, "forbidden");
+      const language = await host.timeout(2000).emitWithAck("workspace:language", { language: "Go" });
+      assert.equal(language.error, "forbidden");
+      assert.equal((await transition(item.id, "end")).status, 200);
+      const row = await Interview.findById(item.id).select("+snapshotRevision").orFail();
+      assert.equal(row.snapshotRevision, revision);
+      doc.destroy();
+    });
+
+    await t.test("expiry during a failed manual save freezes edits but allows reads and retry", async (t) => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "Sam" });
+      await transition(item.id, "start");
+      const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+      const session = await openDocument(rooms, item.id);
+      const revision = await session.writer.flush();
+      const change = (language: string) =>
+        host.timeout(2000).emitWithAck("workspace:language", { language });
+      assert.ok((await change("Go")).ok);
+      let release!: () => void;
+      const blocked = new Promise<void>((resolve) => { release = resolve; });
+      const failed = t.mock.method(Interview, "updateOne", async () => {
+        await blocked;
+        throw new Error("Temporary outage");
+      });
+      const frozen = new Promise<boolean>((resolve) => host.once("doc:ending", resolve));
+      const ending = transition(item.id, "end");
+      try {
+        assert.equal(await frozen, true);
+        assert.equal((await transition(item.id, "end")).status, 409);
+        assert.equal((await transition(item.id, "end", sign(String(new Types.ObjectId())))).status, 404);
+        const guest = await connect({ interviewId: item.id, guestToken });
+        const sync = await guest.timeout(2000).emitWithAck("doc:sync", {
+          stateVector: new Uint8Array([0]),
+        });
+        assert.ok(sync.ok && sync.readOnly && sync.update.length);
+        t.mock.method(interviewClock, "check", () => ({
+          state: "expired", remainingMs: 0, serverNow: session.deadline,
+        }));
+      } finally {
+        release();
+      }
+      assert.equal((await ending).status, 503);
+      failed.mock.restore();
+      assert.equal(session.writer.state, "retrying");
+      assert.equal((await change("Rust")).error, "forbidden");
+      const destroyed = t.mock.method(session.document, "destroy");
+      assert.equal((await transition(item.id, "end")).status, 200);
+      assert.equal(destroyed.mock.callCount(), 1);
+      const row = await Interview.findById(item.id).select("+snapshotRevision").orFail();
+      assert.equal(row.snapshotRevision, revision + 1);
+      assert.equal(row.programmingLanguage, "Go");
+    });
 
     await t.test("corrupt or oversized BSON never falls back to starter code", async () => {
       const item = await create();

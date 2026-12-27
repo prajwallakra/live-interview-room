@@ -4,7 +4,7 @@ import type { SaveState } from "@/features/candidate-joining/types/room.types";
 import { languages, languageId } from "../utils/languages";
 import dynamic from "next/dynamic";
 import type { Socket } from "socket.io-client";
-import { useState } from "react";
+import { memo, useState } from "react";
 
 const CollaborativeEditor = dynamic(() => import("./collaborative-editor"), {
   ssr: false,
@@ -15,15 +15,17 @@ const CollaborativeEditor = dynamic(() => import("./collaborative-editor"), {
   ),
 });
 
-export function LocalEditor({
+export const LocalEditor = memo(function LocalEditor({
   language,
   socket,
   canChangeLanguage,
+  readOnly,
   save,
 }: {
   language: string;
   socket: Socket;
   canChangeLanguage: boolean;
+  readOnly: boolean;
   save: SaveState | undefined;
 }) {
   const [open, setOpen] = useState(true);
@@ -31,7 +33,7 @@ export function LocalEditor({
   const [error, setError] = useState("");
   const label = languageId(language) === "plaintext" ? "Plain text" : language;
   function changeLanguage(next: string) {
-    if (!socket.connected || pending || !canChangeLanguage) return;
+    if (!socket.connected || pending || readOnly || !canChangeLanguage) return;
     setPending(true);
     setError("");
     socket
@@ -66,7 +68,7 @@ export function LocalEditor({
               aria-label="Programming language"
               className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-slate-50"
               value={language}
-              disabled={pending}
+              disabled={pending || readOnly}
               onChange={(e) => changeLanguage(e.target.value)}
             >
               {label === "Plain text" && (
@@ -114,4 +116,4 @@ export function LocalEditor({
       </p>
     </section>
   );
-}
+});

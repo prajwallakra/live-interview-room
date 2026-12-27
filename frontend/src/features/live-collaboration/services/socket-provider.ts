@@ -1,18 +1,25 @@
+import { permitsEditing, type TimerSync } from "@/features/interview-timer/types/timer.types";
 import type { Socket } from "socket.io-client";
 import * as Y from "yjs";
 
-export type SyncState = "connecting" | "ready" | "ending" | "failed";
+export type SyncState = "connecting" | "ready" | "paused" | "rejected" | "ending" | "failed";
 const remote = Symbol("remote");
 
 export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncState) => void) {
   const connection = socket.id;
   let active = true;
   let ready = false;
+  let lastState: SyncState = "connecting";
+  function report(state: SyncState) {
+    if (lastState === state) return;
+    lastState = state;
+    status(state);
+  }
   const current = () => active && socket.connected && socket.id === connection;
   function fail() {
     if (!active) return;
     active = false;
-    status("failed");
+    report("failed");
   }
   function receive({ update }: { update: ArrayBuffer | Uint8Array }) {
     if (!current() || !ready) return;
@@ -27,13 +34,24 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
     if (update.byteLength > 65536) return fail();
     socket
       .timeout(10000)
-      .emit("doc:update", { update }, (error: Error | null, result: { ok: boolean }) => {
-        if (current() && (error || !result?.ok)) fail();
+      .emit("doc:update", { update }, (error: Error | null, result: { ok: boolean; error?: string }) => {
+        if (!current()) return;
+        if (!error && !result?.ok && result?.error === "forbidden") {
+          // An optimistic edit lost a race with a freeze. Its Yjs IDs must never
+          // become dependencies of a later edit. Rebind to the server copy.
+          active = false;
+          report("rejected");
+        } else if (error || !result?.ok) fail();
       });
   }
   function ending(frozen: boolean) {
-    if (current() && ready) status(frozen ? "ending" : "ready");
+    if (current() && ready && frozen) report("ending");
   }
+  function timer(sync: TimerSync) {
+    if (!current() || !ready) return;
+    report(permitsEditing(sync) ? "ready" : sync.phase === "finalizing" ? "ending" : "paused");
+  }
+  socket.on("timer:sync", timer);
   socket.on("doc:ending", ending);
   socket.on("doc:update", receive);
   doc.on("update", send);
@@ -45,12 +63,12 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
       .emit(
         "doc:sync",
         { stateVector: Y.encodeStateVector(doc) },
-        (error: Error | null, result: { ok: boolean; update: ArrayBuffer }) => {
+        (error: Error | null, result: { ok: boolean; update: ArrayBuffer; readOnly: boolean }) => {
           if (!current()) return;
           if (error || !result?.ok) return fail();
           ready = true;
           receive(result);
-          if (active) status("ready");
+          if (active) report(result.readOnly === false ? "ready" : "paused");
         },
       );
   } else fail();
@@ -58,6 +76,7 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
     active = false;
     doc.off("update", send);
     socket.off("doc:update", receive);
+    socket.off("timer:sync", timer);
     socket.off("doc:ending", ending);
   };
 }

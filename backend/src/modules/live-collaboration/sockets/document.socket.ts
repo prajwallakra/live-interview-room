@@ -1,5 +1,6 @@
 import type { Server, Socket } from "socket.io";
 import { z } from "zod";
+import { interviewClock } from "../../interview-timer/utils/deadline.js";
 import { loadDocument, saveDocument, SnapshotWriter } from "../services/snapshots.js";
 import { supportsLanguage } from "../utils/starter-code.js";
 import { LiveDocument, MAX_UPDATE } from "../services/document.js";
@@ -22,9 +23,10 @@ function limits() {
 }
 
 type Session = {
+  deadline: number | undefined;
   language: string;
   writer: SnapshotWriter;
-  ending: boolean;
+  ending: false | "saving" | "unresolved";
   idle?: NodeJS.Timeout;
   changeLanguage: ReturnType<typeof bucket>;
   document: LiveDocument;
@@ -50,15 +52,50 @@ function scheduleRelease(io: Server, id: string) {
   session.idle.unref();
 }
 
-export function setEnding(io: Server, id: string, ending: boolean) {
+// Push only. Identity, deadline and permissions all come from the live session.
+function timerState(session: Session) {
+  const clock = session.deadline === undefined ? undefined : interviewClock.check(session.deadline);
+  const phase = session.ending ? "finalizing" : clock?.state ?? "unavailable";
+  return {
+    deadline: session.deadline ?? null,
+    serverNow: clock?.serverNow ?? null,
+    phase,
+    readOnly: phase !== "running",
+  };
+}
+
+function canEdit(session: Session, socket: Socket) {
+  const timer = timerState(session);
+  if (timer.readOnly) socket.emit("timer:sync", timer);
+  return !timer.readOnly;
+}
+
+export function endingState(io: Server, id: string) {
+  return sessions.get(io)?.get(id)?.ending;
+}
+
+export function setEnding(io: Server, id: string, ending: Session["ending"]) {
   const session = sessions.get(io)?.get(id);
   if (!session) throw new Error("Missing live interview");
   session.ending = ending;
-  for (const peer of participants(io, id)) peer.emit("doc:ending", ending);
+  // Releasing the finalization lock on failure must not reopen an expired room.
+  const timer = timerState(session);
+  for (const peer of participants(io, id)) {
+    try {
+      peer.emit("doc:ending", timer.readOnly);
+      peer.emit("timer:sync", timer);
+    } catch {
+      console.warn("Could not notify participant of document freeze state.");
+    }
+  }
   if (!ending) scheduleRelease(io, id);
 }
 
 export async function openDocument(io: Server, id: string) {
+  if (draining.has(io)) throw new Error("Server stopping");
+  // Reconnecting to a cached room may be the first activity since the sample went stale.
+  const refresh = interviewClock.refreshIfNeeded();
+  if (refresh) await refresh;
   if (draining.has(io)) throw new Error("Server stopping");
   const rooms = sessions.get(io) ?? new Map<string, Session>();
   sessions.set(io, rooms);
@@ -76,7 +113,7 @@ export async function openDocument(io: Server, id: string) {
   if (loading) return loading;
 
   const task = loadDocument(id)
-    .then(({ document, language, revision }) => {
+    .then(({ document, language, revision, deadline }) => {
       const writer = new SnapshotWriter(
         revision,
         async (snapshotRevision) => {
@@ -93,6 +130,7 @@ export async function openDocument(io: Server, id: string) {
         },
       );
       const session: Session = {
+        deadline,
         document,
         language,
         writer,
@@ -162,7 +200,9 @@ export function publishWorkspace(io: Server, id: string) {
     if (peer.data.role === "candidate") state.candidate = true;
     else state.interviewer = true;
   }
+  const timer = timerState(session);
   for (const member of members) {
+    member.emit("timer:sync", timer);
     member.emit("workspace:state", state);
     member.emit("doc:save", session.writer.state);
   }
@@ -173,7 +213,17 @@ const languageChange = z.strictObject({ language: z.string().max(40).refine(supp
 export function attachDocument(socket: Socket) {
   const io = socket.nsp.server;
   const { id } = socket.data;
+  // Reuse the existing ~25s Engine.IO heartbeat, including during idle editing.
+  const refreshClock = async () => {
+    if (draining.has(io) || !authorized(socket, id)) return;
+    await interviewClock.refreshIfNeeded();
+    const session = sessions.get(io)?.get(id);
+    if (session && !draining.has(io) && authorized(socket, id))
+      socket.emit("timer:sync", timerState(session));
+  };
+  socket.conn.on("heartbeat", refreshClock);
   socket.once("disconnect", () => {
+    socket.conn.off("heartbeat", refreshClock);
     if (socket.data.live) publishWorkspace(io, id);
     scheduleRelease(io, id);
   });
@@ -183,16 +233,17 @@ export function attachDocument(socket: Socket) {
     const session = sessions.get(io)?.get(id);
     if (
       !session ||
-      session.ending ||
       draining.has(io) ||
       !authorized(socket, id) ||
       socket.data.role !== "interviewer"
     )
       return reply({ ok: false, error: "forbidden" });
+    if (!canEdit(session, socket)) return reply({ ok: false, error: "forbidden" });
     if (!session.changeLanguage()) return reply({ ok: false, error: "rate_limited" });
     const parsed = languageChange.safeParse(args[0]);
     if (args.length !== 1 || !parsed.success) return reply({ ok: false, error: "invalid_language" });
     if (session.language !== parsed.data.language) {
+      if (!canEdit(session, socket)) return reply({ ok: false, error: "forbidden" });
       session.language = parsed.data.language;
       session.writer.changed();
     }
@@ -208,7 +259,6 @@ export function attachDocument(socket: Socket) {
       const session = sessions.get(io)?.get(id);
       if (
         !session ||
-        session.ending ||
         draining.has(io) ||
         !authorized(socket, id) ||
         (action === "update" && !synced)
@@ -233,9 +283,14 @@ export function attachDocument(socket: Socket) {
         if (action === "sync") {
           const update = session.document.sync(bytes);
           synced = true;
-          return reply({ ok: true, update });
+          const timer = timerState(session);
+          reply({ ok: true, update, readOnly: timer.readOnly });
+          socket.emit("timer:sync", timer);
+          return;
         }
-        const update = session.document.apply(bytes);
+        if (!canEdit(session, socket)) return reject("forbidden");
+        const update = session.document.apply(bytes, () => canEdit(session, socket));
+        if (update === null) return reject("forbidden");
         if (update) {
           session.writer.changed();
           for (const peer of participants(io, id)) {

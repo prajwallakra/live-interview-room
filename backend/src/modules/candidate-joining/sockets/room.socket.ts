@@ -75,9 +75,16 @@ function liveSnapshot(id: string, role: string, room: PublicRoom) {
 export async function notifyLifecycle(io: Server, interview: InterviewView) {
   const { id } = interview;
   if (interview.status === "ENDED") {
-    io.to(id).emit("interview:ended", { interviewId: id, status: "ENDED", endedAt: interview.endedAt });
-    closeDocument(io, id);
-    io.in(id).disconnectSockets(true);
+    try {
+      io.to(id).emit("interview:ended", { interviewId: id, status: "ENDED", endedAt: interview.endedAt });
+    } catch {
+      console.warn("Interview ended but the room notification failed.");
+    }
+    try {
+      closeDocument(io, id);
+    } finally {
+      io.in(id).disconnectSockets(true);
+    }
     return;
   }
   if (interview.status !== "LIVE") return;

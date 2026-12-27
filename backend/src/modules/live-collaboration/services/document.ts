@@ -97,7 +97,7 @@ export class LiveDocument {
     return Y.encodeStateAsUpdate(this.doc, vector);
   }
 
-  apply(update: Uint8Array) {
+  apply(update: Uint8Array, canCommit?: () => boolean) {
     const { structs } = decodeText(update);
     for (const item of structs) {
       if (
@@ -138,6 +138,8 @@ export class LiveDocument {
     };
     this.doc.on("update", collect);
     try {
+      // Validation can cross the deadline. null means denied, undefined means duplicate.
+      if (canCommit && !canCommit()) return null;
       Y.applyUpdate(this.doc, update);
       return delta;
     } finally {

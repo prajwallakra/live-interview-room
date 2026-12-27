@@ -6,6 +6,8 @@ import type {
   SaveState,
 } from "@/features/candidate-joining/types/room.types";
 import { Icon } from "@/shared/components/icon";
+import { InterviewCountdown } from "@/features/interview-timer/components/interview-countdown";
+import { permitsEditing, type TimerSample } from "@/features/interview-timer/types/timer.types";
 import { LocalEditor } from "./local-editor";
 
 type Props = {
@@ -13,10 +15,11 @@ type Props = {
   socket: Socket;
   state: WorkspaceState | undefined;
   controls?: ReactNode;
+  timer: TimerSample | undefined;
   save: SaveState | undefined;
 };
 
-export function Workspace({ live, socket, state, controls, save }: Props) {
+export function Workspace({ live, socket, state, controls, save, timer }: Props) {
   const owner = live.role === "interviewer";
   return (
     <section aria-label="Live interview workspace">
@@ -31,7 +34,10 @@ export function Workspace({ live, socket, state, controls, save }: Props) {
           </div>
           <h1 className="wrap-anywhere">{live.title}</h1>
         </div>
-        {owner && controls}
+        <div className="flex flex-wrap items-center gap-3">
+          <InterviewCountdown sample={timer} />
+          {owner && controls}
+        </div>
       </div>
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(260px,0.9fr)_minmax(0,2fr)]">
         <aside className="grid min-w-0 gap-4">
@@ -79,6 +85,7 @@ export function Workspace({ live, socket, state, controls, save }: Props) {
           socket={socket}
           language={state?.language ?? live.programmingLanguage}
           canChangeLanguage={owner}
+          readOnly={!permitsEditing(timer)}
           save={save}
         />
       </div>

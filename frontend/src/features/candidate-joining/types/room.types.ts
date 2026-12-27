@@ -1,3 +1,4 @@
+import type { TimerSample } from "@/features/interview-timer/types/timer.types";
 import type { Socket } from "socket.io-client";
 
 export type RoomSnapshot = {
@@ -28,4 +29,5 @@ export type RoomState =
       room: RoomSnapshot;
       workspace?: WorkspaceState;
       save?: SaveState;
+      timer?: TimerSample;
     };

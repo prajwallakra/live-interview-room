@@ -31,6 +31,7 @@ export default function CollaborativeEditor({ language, socket }: { language: st
   const history = useRef<Y.UndoManager | null>(null);
   const [sync, setSync] = useState<SyncState>("connecting");
   const [length, setLength] = useState(0);
+  const [rejections, setRejections] = useState(0);
   const [failed, setFailed] = useState(false);
 
   // Language is presentation state. Keep the binding and undo stack intact.
@@ -77,8 +78,11 @@ export default function CollaborativeEditor({ language, socket }: { language: st
         resources.push({ dispose: () => undo.destroy() });
         let writable = false;
         const unbind = bindDocument(socket, doc, (state) => {
-          writable = state === "ready";
-          editor.updateOptions({ readOnly: !writable });
+          if (writable !== (state === "ready")) {
+            writable = state === "ready";
+            editor.updateOptions({ readOnly: !writable });
+          }
+          if (state === "rejected") setRejections((count) => count + 1);
           setSync(state);
         });
         resources.push({ dispose: unbind });
@@ -115,7 +119,7 @@ export default function CollaborativeEditor({ language, socket }: { language: st
       dispose();
       doc.destroy();
     };
-  }, [socket]);
+  }, [socket, rejections]);
 
   if (failed)
     return (
@@ -139,6 +143,16 @@ export default function CollaborativeEditor({ language, socket }: { language: st
       {sync === "connecting" && (
         <p role="status" className="px-5">
           Synchronizing code…
+        </p>
+      )}
+      {rejections > 0 && (
+        <p role="alert" className="px-5">
+          Editing paused before your last change reached the server. The shared copy was reloaded.
+        </p>
+      )}
+      {sync === "paused" && (
+        <p role="status" className="px-5">
+          Editing is paused by the server.
         </p>
       )}
       {sync === "ending" && (

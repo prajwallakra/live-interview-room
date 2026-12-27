@@ -16,6 +16,7 @@ const express = backend("express");
 const User = backend("./dist/modules/authentication/models/user.model.js").default;
 const Interview = backend("./dist/modules/interview-management/models/interview.model.js").default;
 const { createInterview } = backend("./dist/modules/interview-management/services/interview.service.js");
+const { interviewClock } = backend("./dist/modules/interview-timer/utils/deadline.js");
 const { flushDocuments } = backend("./dist/modules/live-collaboration/sockets/document.socket.js");
 const { attachRooms } = backend("./dist/modules/candidate-joining/sockets/room.socket.js");
 
@@ -368,6 +369,12 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
           await denied.close();
         }
       });
+      const countdown = (page) => page.getByRole("timer", { name: "Interview time remaining" });
+      const secondsLeft = async (page) => {
+        const value = await countdown(page).innerText();
+        assert.match(value, /^(?:\d{2}:)?\d{2}:\d{2}$/);
+        return value.split(":").reduce((total, part) => total * 60 + Number(part), 0);
+      };
       const select = details.getByLabel("Programming language");
       assert.equal(await candidate.getByRole("button", { name: "End Interview" }).count(), 0);
       assert.equal(new URL(candidate.url()).pathname, "/room/" + item.id);
@@ -384,6 +391,94 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
           );
           await region.getByText(starter.length + " characters", { exact: true }).waitFor();
           await details.getByText(starter.length + " characters", { exact: true }).waitFor();
+          await editorTest.test("server clock freezes both editors and restores permissions", async (t) => {
+            const pages = [candidate, details];
+            const pulse = () => {
+              for (const socket of rooms.sockets.sockets.values()) {
+                if (socket.data.id === item.id) socket.conn.emit("heartbeat");
+              }
+            };
+            let phase = "running";
+            let remaining = 300_000;
+            const clock = t.mock.method(interviewClock, "check", (deadline) =>
+              phase === "unavailable" ? { state: phase } : { state: phase, serverNow: deadline - remaining },
+            );
+            try {
+              for (const [ms, label] of [[300_000, "5 minutes or less"], [60_000, "Final minute"]]) {
+                remaining = ms;
+                pulse();
+                for (const page of pages) {
+                  const announcement = page.getByRole("status").filter({ hasText: label });
+                  await announcement.waitFor();
+                  assert.equal(await announcement.innerText(), label);
+                  assert.equal(await countdown(page).getAttribute("aria-live"), "off");
+                  assert.equal(await announcement.getByRole("timer").count(), 0);
+                  assert.ok(await secondsLeft(page) <= ms / 1000);
+                }
+              }
+              remaining = 0;
+              for (phase of ["uncertain", "unavailable", "expired"]) {
+                pulse();
+                for (const page of pages) {
+                  const label = { uncertain: "Checking time", unavailable: "Timer unavailable", expired: "Time expired" };
+                  await page.getByText(label[phase], { exact: true }).waitFor();
+                  assert.equal(await countdown(page).innerText(), phase === "expired" ? "00:00" : "--:--");
+                  await page.getByText("Editing is paused by the server.").waitFor();
+                  assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled());
+                }
+                assert.ok(await select.isDisabled());
+                if (phase === "unavailable") {
+                  await region.getByRole("button", { name: "Hide editor" }).click();
+                  await region.getByRole("button", { name: "Show editor" }).click();
+                  await region.getByText("Editing is paused by the server.").waitFor();
+                }
+              }
+            } finally {
+              clock.mock.restore();
+              pulse();
+            }
+            for (const page of pages) await page.getByText("Editing live").waitFor();
+            assert.ok(await select.isEnabled());
+            await candidate.coverage.startJSCoverage();
+            pulse();
+            const beforeTicks = await secondsLeft(candidate);
+            await candidate.waitForTimeout(2300);
+            assert.ok(await secondsLeft(candidate) < beforeTicks, "timer ticks between server samples");
+            // Chromium omits uncalled functions. Trigger one known editor render as a control.
+            const guestPeer = [...rooms.sockets.sockets.values()].find(
+              (socket) => socket.data.id === item.id && socket.data.role === "candidate",
+            );
+            guestPeer.emit("doc:ending", true);
+            await region.getByText("Saving final code. Editing is paused.").waitFor();
+            // Match the innermost function containing the status label even in minified builds.
+            const coverage = await candidate.coverage.stopJSCoverage();
+            const chunk = coverage.find((entry) => entry.source?.includes("Editing live"));
+            assert.ok(chunk);
+            const label = chunk.source.indexOf("Editing live");
+            const render = chunk.functions.map((fn) => fn.ranges[0])
+              .filter((range) => range.startOffset <= label && range.endOffset > label)
+              .sort((a, b) => b.startOffset - a.startOffset)[0];
+            pulse();
+            await candidate.getByText("Editing live").waitFor();
+            assert.equal(render?.count, 1, "timer corrections must not rerender Monaco");
+          });
+          await editorTest.test("an edit racing a server freeze resyncs before editing resumes", async (t) => {
+            await editor.locator(".view-lines").click({ position: { x: 8, y: 8 } });
+            const clock = t.mock.method(interviewClock, "check", () => ({ state: "unavailable" }));
+            try {
+              await candidate.keyboard.insertText("rejected");
+              await candidate.getByText(/The shared copy was reloaded/).waitFor();
+              await region.getByText("Editing is paused by the server.").waitFor();
+              await region.getByText(starter.length + " characters", { exact: true }).waitFor();
+              assert.ok(!(await editor.locator(".view-lines").innerText()).includes("rejected"));
+            } finally {
+              clock.mock.restore();
+              for (const socket of rooms.sockets.sockets.values()) {
+                if (socket.data.id === item.id) socket.conn.emit("heartbeat");
+              }
+            }
+            await candidate.getByText("Editing live").waitFor();
+          });
           await editor.locator(".view-lines").click({ position: { x: 8, y: 8 } });
           await candidate.keyboard.press("Control+a");
           await candidate.keyboard.insertText(source);
@@ -450,12 +545,16 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
             (s) => s.data.id === item.id && s.data.role === "candidate",
           );
           assert.ok(guest);
+          const beforeDisconnect = await secondsLeft(candidate);
           guest.conn.close();
           await editor.waitFor({ state: "detached" });
           await presence(details, "Candidate", "Disconnected");
           await details.keyboard.type("z");
           await presence(details, "Candidate", "Connected");
           await size(candidate, 5);
+          const restored = await secondsLeft(candidate);
+          assert.ok(restored <= beforeDisconnect);
+          assert.ok(Math.abs(restored - await secondsLeft(details)) <= 1);
           assert.equal(await hostEditor.innerText(), await editor.locator(".view-lines").innerText());
         },
       );
@@ -540,6 +639,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
             await details.getByRole("button", { name: "End Interview" }).click();
             for (const page of [details, candidate]) {
               await page.getByText("Saving final code. Editing is paused.").waitFor();
+              await page.getByText("Finalizing interview", { exact: true }).waitFor();
               assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled());
             }
           } finally {

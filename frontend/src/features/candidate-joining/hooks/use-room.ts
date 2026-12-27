@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { TimerSync } from "@/features/interview-timer/types/timer.types";
 import { io } from "socket.io-client";
 import { getAccessToken } from "@/features/authentication/services/auth-storage";
 import { apiUrl } from "@/shared/services/api";
@@ -44,6 +45,15 @@ export function useRoom(
         if (room.candidateName) onAdmission?.(room.candidateName);
         if (room.status === "LIVE") onLifecycle?.("LIVE", room.startedAt);
       }
+      socket.on("timer:sync", (sync: TimerSync) => {
+        if (ended || !active || !socket.connected) return;
+        const timer = { ...sync, receivedAt: performance.now() };
+        setRoom((current) =>
+          current.state === "connected" && current.socket === socket && current.room.status === "LIVE"
+            ? { ...current, timer }
+            : current,
+        );
+      });
       socket.on("doc:save", (save: SaveState) => {
         if (ended) return;
         setRoom((current) =>

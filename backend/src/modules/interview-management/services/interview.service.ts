@@ -162,14 +162,15 @@ export async function regenerateInvitation(
 export const getInterview = async (
   interviewerId: string,
   interviewId: string,
+  readConcern?: "majority",
 ): Promise<InterviewView> => {
-  const interview = await Interview.findOne({
+  const query = Interview.findOne({
     _id: interviewId,
     interviewerId,
     deletedAt: { $exists: false },
-  })
-    .select("-invitationTokenHash")
-    .exec();
+  }).select("-invitationTokenHash");
+  if (readConcern) query.readConcern(readConcern);
+  const interview = await query.exec();
   if (!interview) throw new InterviewNotFoundError();
   return toView(interview);
 };
@@ -221,7 +222,11 @@ export async function transitionInterview(
     starting
       ? { $set: { status: "live" }, $currentDate: { startedAt: true } }
       : { $set: { status: "ended" }, $currentDate: { endedAt: true }, $unset: { guestHash: 1 } },
-    { returnDocument: "after", runValidators: true },
+    {
+      returnDocument: "after",
+      runValidators: true,
+      ...(!starting && { writeConcern: { w: "majority" as const } }),
+    },
   );
   if (interview) return toView(interview);
   if (!(await Interview.exists(owner))) throw new InterviewNotFoundError();

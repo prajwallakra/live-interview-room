@@ -39,6 +39,7 @@ export function Room({
         socket={room.socket}
         state={room.workspace}
         save={room.save}
+        timer={room.timer}
         controls={controls}
       />
     );

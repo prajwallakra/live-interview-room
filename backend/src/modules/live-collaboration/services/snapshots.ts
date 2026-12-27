@@ -1,4 +1,5 @@
 import { mongo, Types } from "mongoose";
+import { deadlineAt } from "../../interview-timer/utils/deadline.js";
 import Interview from "../../interview-management/models/interview.model.js";
 import { LiveDocument, MAX_STATE } from "./document.js";
 
@@ -10,14 +11,26 @@ export async function loadDocument(id: string) {
   // that schema casting might coerce to an empty buffer.
   const row = await Interview.collection.findOne(
     { _id: new Types.ObjectId(id), status: "live" },
-    { projection: { codeSnapshot: 1, snapshotRevision: 1, snapshotSavedAt: 1, programmingLanguage: 1 } },
+    {
+      projection: {
+        codeSnapshot: 1, snapshotRevision: 1, snapshotSavedAt: 1, programmingLanguage: 1,
+        startedAt: 1, durationMinutes: 1,
+      },
+    },
   );
   if (!row) throw new Error("Interview unavailable");
+  // Legacy or malformed timing metadata must never authorize writes.
+  let deadline: number | undefined;
+  try {
+    deadline = deadlineAt(row.startedAt, row.durationMinutes);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
   const { codeSnapshot, snapshotRevision, snapshotSavedAt, programmingLanguage: language } = row;
   if (typeof language !== "string" || !language.trim() || language.length > 40)
     throw new Error("Invalid interview language");
   if (codeSnapshot === undefined && snapshotRevision === undefined && snapshotSavedAt === undefined)
-    return { document: new LiveDocument(language), language, revision: 0 };
+    return { deadline, document: new LiveDocument(language), language, revision: 0 };
   if (
     !(codeSnapshot instanceof mongo.Binary) ||
     codeSnapshot.sub_type !== 0 ||
@@ -29,6 +42,7 @@ export async function loadDocument(id: string) {
   )
     throw new Error("Invalid saved interview");
   return {
+    deadline,
     document: new LiveDocument(language, codeSnapshot.value()),
     language,
     revision: snapshotRevision as number,
