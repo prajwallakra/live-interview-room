@@ -4,9 +4,12 @@ import cors from "cors";
 import express from "express";
 import { createServer } from "node:http";
 
-import { connectDB } from "./config/database.js";
-import authRoutes from "./routes/auth.routes.js";
-import healthRoutes from "./routes/health.routes.js";
+import { connectDB } from "./shared/database/database.js";
+import authRoutes from "./modules/authentication/routes/auth.routes.js";
+import healthRoutes from "./shared/routes/health.routes.js";
+import interviewRoutes from "./modules/interview-management/routes/interview.routes.js";
+import { attachRooms } from "./modules/candidate-joining/sockets/room.socket.js";
+import admissionRoutes from "./modules/candidate-joining/routes/admission.routes.js";
 
 const app = express();
 
@@ -21,8 +24,11 @@ app.use(express.json());
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/interviews", interviewRoutes);
+app.use("/api/invites", admissionRoutes);
 
 const httpServer = createServer(app);
+app.locals.rooms = attachRooms(httpServer);
 
 const PORT = Number(process.env.PORT) || 5000;
 

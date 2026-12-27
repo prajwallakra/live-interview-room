@@ -1,0 +1,140 @@
+import { sendInvitation } from "../services/invitation.service.js";
+import type { Request, Response } from "express";
+import { Types } from "mongoose";
+import { z } from "zod";
+
+import {
+  cancelInterview,
+  createInterview,
+  getInterview,
+  InterviewNotFoundError,
+  listInterviews,
+  interviewPage,
+} from "../services/interview.service.js";
+import {
+  createInterviewSchema,
+  pageSchema,
+  invitationSchema,
+} from "../validators/interview.validation.js";
+
+const sendValidationError = (res: Response, error: z.ZodError): void => {
+  res.status(400).json({
+    success: false,
+    message: "Interview input is invalid.",
+    errors: error.issues.map((issue) => ({ field: issue.path.join("."), message: issue.message })),
+  });
+};
+
+const authenticatedOwnerId = (req: Request, res: Response): string | null => {
+  if (!req.authUserId) {
+    res.status(401).json({ success: false, message: "Authentication required." });
+    return null;
+  }
+  return req.authUserId;
+};
+
+const validId = (value: string): boolean =>
+  Types.ObjectId.isValid(value) && new Types.ObjectId(value).toString() === value.toLowerCase();
+
+const sendServiceError = (res: Response, error: unknown): void => {
+  if (error instanceof InterviewNotFoundError) {
+    res.status(404).json({ success: false, message: error.message });
+    return;
+  }
+  res.status(500).json({ success: false, message: "Interview request could not be completed." });
+};
+
+export const create = async (req: Request, res: Response): Promise<void> => {
+  const ownerId = authenticatedOwnerId(req, res);
+  if (!ownerId) return;
+  const input = createInterviewSchema.safeParse(req.body);
+  if (!input.success) {
+    sendValidationError(res, input.error);
+    return;
+  }
+  try {
+    const interview = await createInterview(ownerId, input.data);
+    res.set?.("Cache-Control", "no-store");
+    res.status(201).json({ success: true, message: "Interview created.", data: interview });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+};
+
+export const list = async (req: Request, res: Response): Promise<void> => {
+  const ownerId = authenticatedOwnerId(req, res);
+  if (!ownerId) return;
+  try {
+    if (req.query?.page !== undefined || req.query?.status !== undefined) {
+      const input = pageSchema.safeParse({ page: req.query.page ?? 1, status: req.query.status });
+      if (!input.success) return sendValidationError(res, input.error);
+      const data = await interviewPage(ownerId, input.data.page, input.data.status);
+      res.status(200).json({ success: true, data });
+      return;
+    }
+    const interviews = await listInterviews(ownerId);
+    res.status(200).json({ success: true, data: interviews });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+};
+
+export const detail = async (req: Request, res: Response): Promise<void> => {
+  const ownerId = authenticatedOwnerId(req, res);
+  if (!ownerId) return;
+  const rawId = req.params.id;
+  const interviewId = typeof rawId === "string" ? rawId : undefined;
+  if (!interviewId || !validId(interviewId)) {
+    res.status(404).json({ success: false, message: "Interview not found." });
+    return;
+  }
+  try {
+    const interview = await getInterview(ownerId, interviewId);
+    res.status(200).json({ success: true, data: interview });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+};
+
+export const cancel = async (req: Request, res: Response): Promise<void> => {
+  const ownerId = authenticatedOwnerId(req, res);
+  if (!ownerId) return;
+  const rawId = req.params.id;
+  const interviewId = typeof rawId === "string" ? rawId : undefined;
+  if (!interviewId || !validId(interviewId)) {
+    res.status(404).json({ success: false, message: "Interview not found." });
+    return;
+  }
+  try {
+    const interview = await cancelInterview(ownerId, interviewId);
+    req.app?.locals.rooms?.in(interview.id).disconnectSockets(true);
+    res.status(200).json({ success: true, message: "Interview cancelled.", data: interview });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+};
+
+export async function invite(req: Request, res: Response) {
+  const owner = authenticatedOwnerId(req, res);
+  if (!owner) return;
+  const id = req.params.id;
+  if (typeof id !== "string" || !validId(id)) return sendServiceError(res, new InterviewNotFoundError());
+  const input = invitationSchema.safeParse(req.body);
+  if (!input.success) return sendValidationError(res, input.error);
+  try {
+    const result = await sendInvitation(owner, id, input.data.email, input.data.token);
+    if (result === "sent") {
+      res.json({ success: true, data: { sent: true } });
+      return;
+    }
+    const failures = {
+      unavailable: { status: 404, message: "This invitation is unavailable or has already been used." },
+      cooldown: { status: 429, message: "Wait one minute between invitation emails." },
+      failed: { status: 503, message: "Email could not be sent. Retry or copy the invitation link." },
+    };
+    const failure = failures[result];
+    res.status(failure.status).json({ success: false, message: failure.message });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+}

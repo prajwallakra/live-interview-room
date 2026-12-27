@@ -1,1 +1,1 @@
-export { AuthShell as default } from "@/components/auth-shell";
+export { AuthShell as default } from "@/features/authentication/components/auth-shell";

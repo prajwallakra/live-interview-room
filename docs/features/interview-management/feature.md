@@ -1,17 +1,24 @@
 # Interview management feature
 
-## Current implementation
+## Existing implementation
 
-No Interview model, management routes/controllers/services, or frontend interview page exists. Existing User auth is the dependency.
+The MVP supports authenticated interview creation, owner-scoped listing and detail, cancellation, and one-time invitation-link delivery at creation. The frontend dashboard contains the create form and list, and each owned interview has a details page. Authentication uses the existing `/api/auth` feature; no auth behavior is changed here.
 
-## Proposed MVP
+## Scope and behavior
 
-An authenticated interviewer creates, lists, opens, edits, and cancels their own interview. Creation produces a candidate invitation URL. The interviewer can see waiting/joined/in-progress/completed state and access the room.
+- Create an interview with a title, problem statement, duration and optional language and scheduling settings. The owner can review the problem from interview details.
+- Copy the link or send it via Brevo from the confirmation dialog. Emailing does not admit a candidate. Whoever redeems the private link first occupies the single candidate slot.
+- Filter and page through interviews created by the authenticated interviewer and open one of their details.
+- Cancel an interview. Its status becomes `cancelled` and the invitation hash is replaced, revoking the issued link; the candidate admission endpoint and Socket.IO reject cancelled records.
+- Creation returns a candidate link once. The invitation secret is cryptographically random, persisted only as a SHA-256 hash, and is not returned by list/detail endpoints.
+- Candidate joining, room collaboration, editing, replay, private notes, and interview status progression are outside this feature.
 
 ## Acceptance
 
-- Owner can create and list interviews and see durable data after reload.
-- Invite link is generated without exposing another user's interview.
-- Non-owner cannot read, edit, cancel, or create an invite for the record.
-- Status is changed through validated server transitions.
-- Dashboard has loading, empty, error, and success states.
+- Only a valid JWT can create, list, read, or cancel interviews.
+- Ownership comes from the JWT subject and every item query is owner-scoped.
+- Invalid input is rejected before persistence.
+- API DTOs never include the invitation token hash.
+- The dashboard handles loading, empty, error, create success, and cancellation states.
+
+The Live and Ended filters read stored status. Starting, ending and recording interviews are later features. The UI shows replay as unavailable until recordings exist.

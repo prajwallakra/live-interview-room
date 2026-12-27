@@ -10,7 +10,8 @@
 - `/verify-email`: six-digit code entry with resend cooldown and clear expired/locked feedback.
 - `/login`: email/password; link to verification and registration.
 - Protected app shell: load `/api/auth/me`; if access token is missing/invalid, return to login.
-- Keep credentials and OTP out of logs, analytics, URLs, and error reporting. Prefer memory for the first demonstration. If persistence is needed across reloads, decide deliberately between short-lived session storage and an HttpOnly cookie design; do not quietly persist long-lived bearer tokens in localStorage.
+- Email and Google login store the interviewer JWT in localStorage under `interview.accessToken` so tabs on the same origin share the session. JavaScript can read this token. Keep JWT lifetimes bounded and keep credentials out of logs and URLs. OTP state and room-specific guest credentials use sessionStorage.
+- Protected pages restore profiles via `/api/auth/me`. A failed guest request alone never clears interviewer credentials. Sign-out removes the browser token and updates open protected tabs. It does not revoke copies of a stateless JWT before expiry.
 
 ## API contract
 

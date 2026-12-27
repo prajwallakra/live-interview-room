@@ -1,11 +1,9 @@
-# Candidate joining architecture
+# Candidate admission and room access
 
-## Existing
+The interview document holds two fixed identities, its owner and a single candidate slot. A MongoDB findOneAndUpdate matches the invitation digest, scheduled status, absent consumedAt and future expiry using database time. The update records the name, consumption time, guest digest and expiry together. Neither disconnects nor expiry release the slot.
 
-No candidate join functionality exists. Interviewer JWT middleware already exists for protected REST routes.
+The invitation and guest credentials are independent random 32-byte values. MongoDB stores SHA-256 digests only. The guest value is valid only for the matching interview and cannot authenticate interviewer requests. Avoid logging invitation paths, request bodies or handshake credentials.
 
-## Proposed
+Each socket authenticates independently. The server derives role from a verified owner JWT or matching active guest credential. Socket counts never determine capacity. Expiry disconnects the socket. Cancellation revokes both credentials for this room and disconnects local sockets. Run one Socket.IO instance until a shared adapter handles cross-instance disconnects.
 
-Generate a cryptographically random invitation token with sufficient entropy; store only its cryptographic hash, expiration, and revocation state on Interview. On join, hash the submitted token and compare through a database lookup, validate interview state, save the display name, and issue a short-lived scoped guest token. Guest token claims include subject kind `candidate`, interview ID, and expiry; verify with a separate purpose/key or explicit issuer/audience and never interpret it as interviewer auth.
-
-Candidate join service owns invite validation. Room membership is created only after server-side token validation. Test token rotation/revocation, expiry, display name validation, repeated joins, and authorization boundary. Deploy after interview management and verify the link in a separate browser profile.
+Run `TEST_MONGO_PORT=27017 npm test` from backend with a disposable local MongoDB on that port. The integration suite uses a fresh random database and drops it afterward. Without the variable, the database and Socket.IO integration test is skipped.

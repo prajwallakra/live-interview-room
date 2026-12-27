@@ -15,3 +15,7 @@ Existing backend: `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CLIENT_URL`, `
 ### Tests and controls
 
 Keep current service and middleware unit tests; add route integration tests using a test database or controlled model mocks for status codes and response shape. Add browser smoke flow for registration, verification, login, `/me`, and invalid-token redirect. Rate-limit public auth endpoints before wider exposure; that is proposed hardening, not current implementation.
+
+### Browser regression test
+
+Build both projects first. With a local disposable MongoDB, Chromium and playwright-core available to Node, run `TEST_MONGO_PORT=27017 CHROMIUM_PATH=/path/to/chromium node frontend/test/session.browser.mjs` from the repository root. Use a local HTTP API origin for the frontend build. The test routes requests to ephemeral loopback servers and uses a fresh random database. It exercises login, cross-tab restoration and logout, owner and candidate navigation, refresh, service failures and expiry.

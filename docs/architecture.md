@@ -2,19 +2,14 @@
 
 ## Current repository state
 
-This document separates code confirmed in the repository from the proposed product architecture. The working tree currently has backend authentication work that is not yet committed; `main` and `origin/main` are at `5c10ab8` (`feat(auth): implement registration and email verification`). Preserve that history and commit the current local work before beginning a feature implementation.
+Frontend routes live in `frontend/src/app`. Feature components, hooks, types and API calls live under `frontend/src/features/{authentication,interview-management,candidate-joining}`. Shared icons, branding and API origin live in `frontend/src/shared`.
 
-### Confirmed implementation
+Express mounts HTTP routes and Socket.IO in `backend/src/server.ts`. The same feature names are used under `backend/src/modules`. Shared database connection, JWT configuration and middleware, health routes, token hashing and Brevo transport live in `backend/src/shared`. Backend tests mirror feature names under `backend/test`.
 
-- **Frontend:** Next.js App Router, React, TypeScript, Tailwind CSS 4. The only app page is the untouched create-next-app landing page. The layout still has starter metadata. There are no product pages, API client, forms, auth state, or browser tests.
-- **Backend:** Express 5 and TypeScript with NodeNext resolution. `server.ts` connects to MongoDB, installs JSON and CORS middleware, and mounts `/api/health` and `/api/auth` routes.
-- **Authentication API:** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/verify-otp`, `POST /api/auth/resend-otp`, and protected `GET /api/auth/me` are present in the working tree. Registration uses bcrypt and stores only a password hash; email verification uses a separate OTP model and service; login signs an HS256 JWT; auth middleware validates a Bearer token and Mongo ObjectId `sub`.
-- **Email:** The current email service uses Nodemailer over SMTP. This works for local SMTP environments; Render Free blocks outbound SMTP ports 25, 465, and 587, so deployment needs an HTTPS email API adapter.
-- **MongoDB models:** `User` and `Otp` only. There is no interview, invite, session, notes, or replay model.
-- **Dependencies:** Socket.IO is installed but is not attached to the HTTP server. Yjs, y-monaco, and Monaco are not installed. Their presence in the product preferences must not be mistaken for implementation.
-- **Tests:** Node's built-in test runner with `tsx` covers OTP service behavior, auth service/login, and JWT middleware. These are primarily unit tests with mocked model calls. There are no route-level integration tests, frontend tests, or end-to-end tests.
-- **Deployment:** No `vercel.json`, `render.yaml`, Docker config, CI workflow, deployment environment files, or documented deployment procedure exists. `next.config.ts` is app configuration, not deployment setup.
-- **Project docs:** `README.md` and `DECISIONS.md` are empty. They are intentionally left unchanged by this audit.
+- Authentication supports password and Google login, email OTP verification, resend and JWT profile access. OTP delivery supports SMTP or Brevo.
+- [Interview management](features/interview-management/design.md) includes creation, filtering, pagination, cancellation and optional invitation email.
+- [Candidate joining](features/candidate-joining/architecture.md) handles single-use admission, guest credentials and authenticated room connections.
+- MongoDB stores User, Otp and Interview documents. Session lifecycle controls, live editing, timer, private notes and replay remain planned.
 
 ## Target architecture (proposed)
 
@@ -65,6 +60,6 @@ These are proposals, not existing schemas. Finalize the smallest schema before i
 
 ## Deployment environment outline (proposed)
 
-Backend: `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CLIENT_URL`, plus email API key and verified sender once SMTP is replaced for Render Free. Frontend: `NEXT_PUBLIC_API_URL`; never put backend secrets in `NEXT_PUBLIC_*`. Keep local `.env` files untracked and configure deployment secrets through provider dashboards.
+Backend: `MONGODB_URI`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `CLIENT_URL`, plus `BREVO_API_KEY` and `BREVO_SENDER_EMAIL` for invitations. Frontend: `NEXT_PUBLIC_API_URL`; never put backend secrets in `NEXT_PUBLIC_*`. Keep local `.env` files untracked and configure deployment secrets through provider dashboards.
 
 Current provider references: [Render Free services](https://render.com/docs/free), [Render outbound connection limits](https://render.com/docs/outbound-connections), [Brevo Free plan](https://help.brevo.com/hc/en-us/articles/208589409-About-Brevo-s-pricing-plans), [Atlas Free cluster limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/), and [Vercel Hobby terms](https://vercel.com/legal/terms).
