@@ -153,7 +153,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   await first.locator("#password").fill(password);
   await first.getByRole("button", { name: "Sign in", exact: true }).click();
   await dashboard(first);
-  await t.test("dashboard creation, invitation replacement, cancellation and pagination", async () => {
+  await t.test("dashboard creation, invitation replacement, cancellation and pagination", async (t) => {
     const start = first.getByRole("button", { name: "Create Interview", exact: true });
     await start.click();
     const dialog = first.getByRole("dialog");
@@ -169,14 +169,35 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     assert.equal(await first.getByText("Implement a search field").count(), 0);
     assert.equal(await Interview.countDocuments({ title: "Frontend exercise" }), 1);
     await first.setViewportSize({ width: 375, height: 820 });
+    const input = first.getByLabel("Candidate invitation link");
+    assert.ok((await input.inputValue()) === original);
+    await first.getByRole("button", { name: "Copy", exact: true }).click();
+    await first.getByText(/Link copied|Link selected/).waitFor();
     first.once("dialog", (prompt) => prompt.accept());
-    await first.getByText("Generate replacement link").click();
-    await first.getByText(/New invitation created/).waitFor();
-    const fresh = await first
-      .getByLabel("Candidate invitation link")
-      .filter({ visible: true })
-      .inputValue();
+    await first.getByText("Regenerate link").click();
+    await dialog.getByText("New invitation created").waitFor();
+    const fresh = await dialog.getByLabel("Candidate invitation link").inputValue();
     assert.ok(fresh !== original);
+    const originalFetch = globalThis.fetch;
+    let sent = false;
+    const stub = t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (url !== "https://api.brevo.com/v3/smtp/email") return originalFetch(url, options);
+      const payload = JSON.parse(options.body);
+      sent =
+        payload.to[0].email === "candidate@example.test" &&
+        payload.textContent.includes(fresh) &&
+        !payload.textContent.includes(original);
+      return new Response(null, { status: 201 });
+    });
+    await dialog.getByLabel("Candidate email").fill("candidate@example.test");
+    await dialog.getByRole("button", { name: "Send Invitation" }).click();
+    await dialog.getByText(/Invitation queued for/).waitFor();
+    assert.ok(sent);
+    stub.mock.restore();
+    await dialog.getByRole("button", { name: "Done" }).click();
+    assert.ok((await input.inputValue()) === fresh);
+    await first.reload();
+    assert.ok((await input.inputValue()) === fresh);
     assert.ok(await first.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     first.once("dialog", (prompt) => prompt.accept());
     await first.getByRole("button", { name: "Cancel interview" }).click();
@@ -188,7 +209,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     const ended = await create(owner._id);
     await Interview.updateOne({ _id: ended.id }, { status: "ended" });
     await Promise.all(Array.from({ length: 5 }, () => create(owner._id)));
-    await first.getByText("Back to interviews").click();
+    await first.getByRole("link", { name: "Back to interviews" }).click();
     await dashboard(first);
     assert.equal(await first.getByRole("dialog").count(), 0);
     await first.getByRole("button", { name: "Next" }).click();
@@ -197,6 +218,23 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     assert.ok(await first.getByRole("button", { name: "Replay unavailable" }).isDisabled());
     await first.getByRole("button", { name: /Live/ }).click();
     await first.getByText("No interviews in this view").waitFor();
+    await first.getByRole("button", { name: /^All/ }).click();
+    await first.getByLabel("From", { exact: true }).fill("2040-01-01");
+    await first.getByLabel("To", { exact: true }).fill("2040-01-01");
+    await first.getByRole("button", { name: "Apply dates" }).click();
+    await first.getByText("No interviews in this view").waitFor();
+    await first.getByRole("button", { name: "Clear", exact: true }).click();
+    await first.getByRole("button", { name: "Next" }).click();
+    await first.getByRole("button", { name: "Delete Frontend exercise" }).click();
+    await dialog.getByRole("button", { name: "Keep interview" }).click();
+    await first.getByRole("button", { name: "Delete Frontend exercise" }).click();
+    await dialog.getByRole("button", { name: "Delete interview", exact: true }).click();
+    await first.getByText(/Interview removed/).waitFor();
+    await first.reload();
+    await first.getByText(/Showing 1/).waitFor();
+    await first.getByRole("button", { name: "Next" }).click();
+    await first.getByText(/Showing 7/).waitFor();
+    assert.equal(await first.getByRole("heading", { name: "Frontend exercise" }).count(), 0);
     await first.setViewportSize({ width: 1280, height: 820 });
   });
   const saved = await session(first);
@@ -223,7 +261,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     assert.equal(result.status, 201);
     await details.getByText("Jordan").waitFor();
     await details.getByText("Candidate admitted").waitFor();
-    assert.equal(await details.getByText("Generate replacement link").count(), 0);
+    assert.equal(await details.getByText("Regenerate link").count(), 0);
     assert.ok((await session(details)) === saved);
     await details.close();
   });

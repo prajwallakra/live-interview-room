@@ -28,3 +28,9 @@ export interface InterviewPage {
   counts: Record<Filter | "cancelled", number>;
   pagination: { page: number; limit: number; total: number; totalPages: number };
 }
+
+export type DateFilter = {
+  dateField: "createdAt" | "scheduledAt";
+  from: string;
+  to: string;
+};

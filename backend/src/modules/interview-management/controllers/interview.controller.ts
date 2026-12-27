@@ -1,5 +1,9 @@
 import type { Server } from "socket.io";
-import { closeDocument, openDocument, setEnding } from "../../live-collaboration/sockets/document.socket.js";
+import {
+  closeDocument,
+  openDocument,
+  setEnding,
+} from "../../live-collaboration/sockets/document.socket.js";
 import { notifyLifecycle } from "../../candidate-joining/sockets/room.socket.js";
 import { sendInvitation } from "../services/invitation.service.js";
 import type { Request, Response } from "express";
@@ -10,6 +14,7 @@ import {
   transitionInterview,
   cancelInterview,
   createInterview,
+  deleteInterview,
   getInterview,
   InterviewNotFoundError,
   regenerateInvitation,
@@ -77,7 +82,7 @@ export const list = async (req: Request, res: Response): Promise<void> => {
     const input = pageSchema.safeParse(req.query ?? {});
     if (!input.success) return sendValidationError(res, input.error);
     const { page, status, limit } = input.data;
-    const data = await interviewPage(ownerId, page, status, limit);
+    const data = await interviewPage(ownerId, page, status, limit, input.data);
     res.status(200).json({ success: true, data });
   } catch (error) {
     sendServiceError(res, error);
@@ -100,6 +105,20 @@ export const detail = async (req: Request, res: Response): Promise<void> => {
     sendServiceError(res, error);
   }
 };
+
+export async function remove(req: Request, res: Response) {
+  const owner = authenticatedOwnerId(req, res);
+  if (!owner) return;
+  const id = req.params.id;
+  if (typeof id !== "string" || !validId(id)) return sendServiceError(res, new InterviewNotFoundError());
+  try {
+    const deleted = await deleteInterview(owner, id);
+    req.app.locals.rooms?.in(deleted).disconnectSockets(true);
+    res.json({ success: true, data: { id: deleted } });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+}
 
 export const cancel = async (req: Request, res: Response): Promise<void> => {
   const ownerId = authenticatedOwnerId(req, res);
@@ -170,12 +189,12 @@ async function endInterview(io: Server, owner: string, id: string) {
     throw new SaveFailed();
   });
   if (session.ending) throw new InterviewConflictError("The interview is already ending.");
-  setEnding(io,id,true);
+  setEnding(io, id, true);
   let revision: number;
   try {
     revision = await session.writer.flush();
   } catch {
-    setEnding(io,id,false);
+    setEnding(io, id, false);
     throw new SaveFailed();
   }
   try {
@@ -190,7 +209,7 @@ async function endInterview(io: Server, owner: string, id: string) {
       throw error;
     });
     if (latest.status === "ENDED") return latest;
-    setEnding(io,id,false);
+    setEnding(io, id, false);
     throw error;
   }
 }
@@ -212,12 +231,10 @@ export function lifecycle(action: "start" | "end") {
       res.set("Cache-Control", "no-store").json({ success: true, data });
     } catch (error) {
       if (error instanceof SaveFailed) {
-        res
-          .status(503)
-          .json({
-            success: false,
-            message: "Could not save the final document. The interview remains live. Retry ending it.",
-          });
+        res.status(503).json({
+          success: false,
+          message: "Could not save the final document. The interview remains live. Retry ending it.",
+        });
         return;
       }
       sendServiceError(res, error);

@@ -16,6 +16,7 @@ export interface InterviewDocument extends Document {
   scheduledAt?: Date;
   startedAt?: Date;
   endedAt?: Date;
+  deletedAt?: Date;
   invitationTokenHash: string;
   invitationExpiresAt: Date;
   consumedAt?: Date;
@@ -52,6 +53,7 @@ const interviewSchema = new Schema<InterviewDocument>(
     scheduledAt: Date,
     startedAt: Date,
     endedAt: Date,
+    deletedAt: { type: Date, select: false },
     invitationTokenHash: { type: String, required: true, unique: true, select: false },
     invitationExpiresAt: { type: Date, required: true },
     consumedAt: Date,

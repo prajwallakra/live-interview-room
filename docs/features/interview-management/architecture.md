@@ -15,9 +15,9 @@ Interviewer identity comes from the existing User model and JWT middleware (`req
 
 ## Data compatibility and concurrency
 
-The service maps MongoDB values `scheduled`, `live`, `ended`, and `cancelled` to API statuses `NOT_STARTED`, `LIVE`, `ENDED`, and `CANCELLED`. This preserves existing admission and room queries. Optional startedAt and endedAt are reserved for future transitions. New interviews require a problem statement. Older records remain readable.
+The service maps MongoDB values `scheduled`, `live`, `ended`, and `cancelled` to API statuses `NOT_STARTED`, `LIVE`, `ENDED`, and `CANCELLED`. This preserves existing admission and room queries. Start and end transitions set startedAt and endedAt. An optional deletedAt marker hides soft-deleted records. New interviews require a problem statement. Older records remain readable.
 
-Compound indexes start with interviewerId and optionally status, followed by descending createdAt and _id for deterministic paging. Link replacement matches the owner, current digest, scheduled status and absence of consumedAt in one atomic update. If candidate admission wins, replacement fails. If replacement wins, the old token no longer matches. The frontend shares a copy and email panel between creation and replacement and keeps the returned link in component state.
+Compound indexes start with interviewerId and optionally status, followed by descending createdAt and _id for deterministic paging. Link replacement matches the owner, current digest, scheduled status and absence of consumedAt in one atomic update. If candidate admission wins, replacement fails. If replacement wins, the old token no longer matches. The frontend shares a copy and email panel between creation and replacement and keeps the returned link in tab-scoped sessionStorage. The details view verifies the link through the existing resolve endpoint before displaying it again. Changing login clears the owner link cache. The server retains only the token digest. A missing or expired link requires confirmed regeneration.
 
 ## Tests and limits
 

@@ -132,7 +132,7 @@ export async function regenerateInvitation(
   interviewerId: string,
   interviewId: string,
 ): Promise<CreatedInterview> {
-  const owner = { _id: interviewId, interviewerId };
+  const owner = { _id: interviewId, interviewerId, deletedAt: { $exists: false } };
   const current = await Interview.findOne(owner).select("scheduledAt +invitationTokenHash");
   if (!current) throw new InterviewNotFoundError();
   const token = randomBytes(32).toString("base64url");
@@ -163,7 +163,11 @@ export const getInterview = async (
   interviewerId: string,
   interviewId: string,
 ): Promise<InterviewView> => {
-  const interview = await Interview.findOne({ _id: interviewId, interviewerId })
+  const interview = await Interview.findOne({
+    _id: interviewId,
+    interviewerId,
+    deletedAt: { $exists: false },
+  })
     .select("-invitationTokenHash")
     .exec();
   if (!interview) throw new InterviewNotFoundError();
@@ -199,7 +203,7 @@ export async function transitionInterview(
   action: "start" | "end",
   finalRevision?: number,
 ): Promise<InterviewView> {
-  const owner = { _id: interviewId, interviewerId };
+  const owner = { _id: interviewId, interviewerId, deletedAt: { $exists: false } };
   const starting = action === "start";
   if (!starting && !finalRevision) throw new Error("Final document revision required");
   // Check ownership, state and admission in the same write as the transition.
@@ -228,15 +232,55 @@ export async function transitionInterview(
   );
 }
 
+export async function deleteInterview(interviewerId: string, interviewId: string) {
+  const owner = { _id: interviewId, interviewerId, deletedAt: { $exists: false } };
+  // Revoke the invitation in the same operation that hides a waiting room.
+  // An ended room retains its final state and snapshot.
+  const removed = await Interview.findOneAndUpdate(
+    { ...owner, status: { $in: ["scheduled", "cancelled", "ended"] } },
+    [
+      {
+        $set: {
+          deletedAt: "$$NOW",
+          status: { $cond: [{ $eq: ["$status", "scheduled"] }, "cancelled", "$status"] },
+          invitationTokenHash: hashToken(randomBytes(32).toString("base64url")),
+          guestHash: "$$REMOVE",
+        },
+      },
+    ],
+    { updatePipeline: true, returnDocument: "after" },
+  ).select("_id");
+  if (removed) return removed._id.toString();
+  if (!(await Interview.exists(owner))) throw new InterviewNotFoundError();
+  throw new InterviewConflictError("End this live interview before deleting it.");
+}
+
 export async function interviewPage(
   interviewerId: string,
   page: number,
   status: "all" | InterviewDocument["status"],
   limit: number,
+  dates: {
+    dateField: "createdAt" | "scheduledAt";
+    from?: string | undefined;
+    until?: string | undefined;
+  } = { dateField: "createdAt" },
 ) {
+  const filter = {
+    interviewerId: new Types.ObjectId(interviewerId),
+    deletedAt: { $exists: false },
+    ...(dates.from || dates.until
+      ? {
+          [dates.dateField]: {
+            ...(dates.from ? { $gte: new Date(dates.from) } : {}),
+            ...(dates.until ? { $lt: new Date(dates.until) } : {}),
+          },
+        }
+      : {}),
+  };
   const counts = { all: 0, scheduled: 0, live: 0, ended: 0, cancelled: 0 };
   const groups = await Interview.aggregate<{ _id: string; count: number }>([
-    { $match: { interviewerId: new Types.ObjectId(interviewerId) } },
+    { $match: filter },
     { $group: { _id: "$status", count: { $sum: 1 } } },
   ]);
   for (const { _id, count } of groups) {
@@ -245,7 +289,7 @@ export async function interviewPage(
       counts[_id] = count;
   }
   const current = Math.min(page, Math.max(1, Math.ceil(counts[status] / limit)));
-  const items = await Interview.find({ interviewerId, ...(status === "all" ? {} : { status }) })
+  const items = await Interview.find({ ...filter, ...(status === "all" ? {} : { status }) })
     .select({ description: 0, problemStatement: 0 })
     .sort({ createdAt: -1, _id: -1 })
     .skip((current - 1) * limit)

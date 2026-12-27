@@ -1,13 +1,18 @@
+import { useState } from "react";
+import { DateRange } from "./date-filter";
+import { InterviewDialog } from "./interview-dialog";
+import { interviewApi, InterviewApiError } from "../services/interview.api";
+import { forgetInvitation } from "../services/owner-invitation";
 import Link from "next/link";
 import { Icon } from "@/shared/components/icon";
-import { useInterviews } from "../hooks/use-interviews";
+import { noDates, useInterviews } from "../hooks/use-interviews";
 import type { Interview } from "../types/interview.types";
 
 import { InterviewStatus, ReplayPlaceholder, invitations } from "./interview-status";
 
 const labels = { all: "All", notStarted: "Not Started", live: "Live", ended: "Ended" };
 
-function InterviewCard({ item }: { item: Interview }) {
+function InterviewCard({ item, onDelete }: { item: Interview; onDelete: () => void }) {
   return (
     <li className="flex flex-wrap items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_4px_#14204005] transition hover:border-blue-200 sm:p-6">
       <span className="hidden size-12 place-items-center rounded-xl bg-indigo-50 text-indigo-600 md:grid">
@@ -31,6 +36,15 @@ function InterviewCard({ item }: { item: Interview }) {
             <Icon name="code" />
             {item.programmingLanguage}
           </span>
+          {item.scheduledAt && (
+            <span className="flex items-center gap-2 font-medium text-blue-700">
+              <Icon name="calendar" /> Scheduled{" "}
+              {new Date(item.scheduledAt).toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}
+            </span>
+          )}
           <span className="flex items-center gap-2">
             <Icon name="calendar" />
             Created{" "}
@@ -42,7 +56,7 @@ function InterviewCard({ item }: { item: Interview }) {
           </span>
         </div>
       </div>
-      <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:flex-col">
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto">
         {item.status === "ENDED" && <ReplayPlaceholder />}
         <Link
           className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
@@ -51,13 +65,49 @@ function InterviewCard({ item }: { item: Interview }) {
           {item.status === "ENDED" || item.status === "CANCELLED" ? "View details" : "Open Interview"}
           <Icon name="arrow" />
         </Link>
+        {item.status !== "LIVE" && (
+          <button
+            type="button"
+            aria-label={"Delete " + item.title}
+            title="Delete interview"
+            onClick={onDelete}
+            className="grid size-10 place-items-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-700"
+          >
+            <Icon name="trash" />
+          </button>
+        )}
       </div>
     </li>
   );
 }
 
 export function InterviewList({ create }: { create: () => void }) {
-  const { data, loading, error, status, load, page } = useInterviews();
+  const { data, loading, error, status, load, page, dates } = useInterviews();
+  const [target, setTarget] = useState<Interview>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [notice, setNotice] = useState("");
+  const filtered = !!(dates.from || dates.to);
+  async function remove() {
+    if (!target || busy) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      await interviewApi.remove(target.id);
+      forgetInvitation(target.id);
+      setTarget(undefined);
+      setNotice("Interview removed from your dashboard.");
+      load(status, data?.pagination.page ?? page);
+    } catch (error) {
+      setFailure(
+        error instanceof InterviewApiError
+          ? error.message
+          : "Could not delete this interview. Please retry.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   const total = data?.pagination.total ?? 0;
   return (
     <>
@@ -82,6 +132,49 @@ export function InterviewList({ create }: { create: () => void }) {
           </button>
         ))}
       </div>
+      <DateRange key={JSON.stringify(dates)} value={dates} apply={(range) => load(status, 1, range)} />
+      {notice && (
+        <p
+          className="mb-4 flex items-center justify-between rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+          role="status"
+        >
+          {notice}
+          <button aria-label="Dismiss" onClick={() => setNotice("")}>
+            <Icon name="close" />
+          </button>
+        </p>
+      )}
+      {target && (
+        <InterviewDialog title="Delete interview?" busy={busy} close={() => setTarget(undefined)}>
+          <p className="mt-4 leading-7 text-slate-600 wrap-anywhere">
+            Remove <strong>{target.title}</strong> from your dashboard?{" "}
+            {target.status === "NOT_STARTED"
+              ? "This cancels the interview, revokes the link and disconnects anyone waiting."
+              : "Saved session data will be retained."}
+          </p>
+          {failure && (
+            <p className="error mt-3" role="alert">
+              {failure}
+            </p>
+          )}
+          <div className="mt-6 flex justify-end gap-4">
+            <button
+              className="text-sm font-semibold"
+              disabled={busy}
+              onClick={() => setTarget(undefined)}
+            >
+              Keep interview
+            </button>
+            <button
+              className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
+              disabled={busy}
+              onClick={remove}
+            >
+              {busy ? "Deleting…" : "Delete interview"}
+            </button>
+          </div>
+        </InterviewDialog>
+      )}
       {loading ? (
         <div role="status" className="grid min-w-0 gap-4">
           <span className="sr-only">Loading interviews</span>
@@ -102,22 +195,33 @@ export function InterviewList({ create }: { create: () => void }) {
             <Icon name="calendar" />
           </span>
           <h2 className="mt-5 text-xl font-semibold">
-            {status === "all" ? "No interviews yet" : "No interviews in this view"}
+            {!filtered && status === "all" ? "No interviews yet" : "No interviews in this view"}
           </h2>
           <p className="mt-2 text-sm text-slate-500">
-            {status === "all"
+            {!filtered && status === "all"
               ? "Create your first interview to get a private candidate link."
-              : "Try a different status to find your interviews."}
+              : "Try another status or clear your dates."}
           </p>
-          <button className="text-link mt-5" onClick={status === "all" ? create : () => load("all")}>
-            {status === "all" ? "Create Interview" : "Show all interviews"}
+          <button
+            className="text-link mt-5"
+            onClick={!filtered && status === "all" ? create : () => load("all", 1, noDates)}
+          >
+            {!filtered && status === "all" ? "Create Interview" : "Show all interviews"}
           </button>
         </section>
       ) : (
         <>
           <ul className="grid min-w-0 gap-4">
             {data.items.map((item) => (
-              <InterviewCard key={item.id} item={item} />
+              <InterviewCard
+                key={item.id}
+                item={item}
+                onDelete={() => {
+                  setFailure("");
+                  setNotice("");
+                  setTarget(item);
+                }}
+              />
             ))}
           </ul>
           <nav

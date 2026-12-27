@@ -1,7 +1,8 @@
+import { InterviewDialog } from "./interview-dialog";
 import { languages } from "@/features/live-collaboration/utils/languages";
 import { InvitationPanel } from "./invitation-panel";
 import Link from "next/link";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import { Icon } from "@/shared/components/icon";
 import { interviewApi, InterviewApiError } from "../services/interview.api";
 import type { CreatedInterview } from "../types/interview.types";
@@ -15,15 +16,9 @@ function message(error: unknown) {
 }
 
 export function CreateInterviewDialog({ close, created }: { close: () => void; created: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [interview, setInterview] = useState<CreatedInterview>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    const node = dialog.current!;
-    node.showModal();
-    return () => node.close();
-  }, []);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -52,28 +47,11 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
     }
   }
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby="dialog-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) close();
-      }}
-      className="m-auto max-h-[94dvh] w-[min(34rem,94vw)] rounded-2xl p-5 text-slate-900 shadow-2xl backdrop:bg-slate-950/45 backdrop:backdrop-blur-xs sm:p-8"
+    <InterviewDialog
+      title={interview ? "Interview created" : "Create Interview"}
+      busy={busy}
+      close={close}
     >
-      <div className="flex items-center justify-between gap-4">
-        <h2 id="dialog-title" className="text-2xl font-bold tracking-tight">
-          {interview ? "Interview created" : "Create Interview"}
-        </h2>
-        <button
-          aria-label="Close"
-          disabled={busy}
-          onClick={close}
-          className="rounded-lg p-2 text-slate-500 hover:bg-slate-100"
-        >
-          <Icon name="close" />
-        </button>
-      </div>
       {interview ? (
         <>
           <InvitationPanel interview={interview} busy={busy} setBusy={setBusy} />
@@ -164,6 +142,6 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
           </form>
         </>
       )}
-    </dialog>
+    </InterviewDialog>
   );
 }

@@ -20,20 +20,8 @@ export function InvitationPanel({
   busy: boolean;
   setBusy: (value: boolean) => void;
 }) {
-  const [copy, setCopy] = useState("");
   const [sent, setSent] = useState("");
   const [error, setError] = useState("");
-  const linkId = useId();
-  const link = useRef<HTMLInputElement>(null);
-  async function copyLink() {
-    try {
-      await navigator.clipboard.writeText(interview.invitationLink);
-      setCopy("Link copied.");
-    } catch {
-      link.current?.select();
-      setCopy("Link selected. Copy it manually.");
-    }
-  }
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
@@ -54,36 +42,18 @@ export function InvitationPanel({
   return (
     <>
       <p className="mt-2 text-sm leading-6 text-slate-600">
-        This single-use link won’t be shown again after you leave. Copy it or send it to your candidate.
+        Share this private, single-use link with one candidate. You can copy it again from this tab while
+        it’s active.
         {interview.invitationExpiresAt && (
           <span className="mt-1 block font-medium">
             Expires {new Date(interview.invitationExpiresAt).toLocaleString()}
           </span>
         )}
       </p>
-      <div className="mt-6 rounded-xl bg-blue-50 p-4">
-        <label htmlFor={linkId}>Candidate invitation link</label>
-        <div className="mt-2 flex items-center gap-3">
-          <input
-            id={linkId}
-            ref={link}
-            readOnly
-            value={interview.invitationLink}
-            onFocus={(event) => event.target.select()}
-            className="min-w-0 flex-1 rounded-lg border border-blue-100 bg-white p-3 text-sm"
-          />
-          <button onClick={copyLink} className="text-link flex items-center gap-1">
-            <Icon name="copy" />
-            Copy
-          </button>
-        </div>
-        <p className="notice" role="status">
-          {copy}
-        </p>
-      </div>
+      <CopyInvitation interview={interview} />
       <form onSubmit={send} className="mt-6 gap-3">
         <label>
-          Candidate email (optional)
+          Candidate email
           <input
             required
             type="email"
@@ -99,9 +69,13 @@ export function InvitationPanel({
           {busy ? "Sending…" : "Send Invitation"}
         </button>
         {sent && (
-          <p role="status" className="notice wrap-anywhere">
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-xl bg-emerald-50 p-4 text-sm font-medium text-emerald-800 wrap-anywhere"
+          >
+            <Icon name="check" />
             {sent}
-          </p>
+          </div>
         )}
         {error && (
           <p role="alert" className="error">
@@ -110,5 +84,42 @@ export function InvitationPanel({
         )}
       </form>
     </>
+  );
+}
+
+export function CopyInvitation({ interview }: { interview: CreatedInterview }) {
+  const [copy, setCopy] = useState("");
+  const linkId = useId();
+  const link = useRef<HTMLInputElement>(null);
+  async function copyLink() {
+    try {
+      await navigator.clipboard.writeText(interview.invitationLink);
+      setCopy("Link copied.");
+    } catch {
+      link.current?.select();
+      setCopy("Link selected. Copy it manually.");
+    }
+  }
+  return (
+    <div className="mt-6 rounded-xl bg-blue-50 p-4">
+      <label htmlFor={linkId}>Candidate invitation link</label>
+      <div className="mt-2 flex items-center gap-3">
+        <input
+          id={linkId}
+          ref={link}
+          readOnly
+          value={interview.invitationLink}
+          onFocus={(event) => event.target.select()}
+          className="min-w-0 flex-1 rounded-lg border border-blue-100 bg-white p-3 text-sm"
+        />
+        <button onClick={copyLink} className="text-link flex items-center gap-1">
+          <Icon name="copy" />
+          Copy
+        </button>
+      </div>
+      <p className="notice" role="status">
+        {copy}
+      </p>
+    </div>
   );
 }

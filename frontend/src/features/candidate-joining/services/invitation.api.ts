@@ -96,3 +96,13 @@ export async function joinInvitation(token: string, displayName: string) {
   const guest = await request<Guest>("join", { token, displayName, guestToken });
   return activate(key, guestToken, guest);
 }
+
+export async function checkOwnerInvitation(id: string, token: string, signal: AbortSignal) {
+  try {
+    const result = await request<Destination>("resolve", { token }, signal);
+    return result.role === "interviewer" && result.interviewId === id;
+  } catch (error) {
+    if (error instanceof InvitationError && error.status === 410) return false;
+    throw error;
+  }
+}

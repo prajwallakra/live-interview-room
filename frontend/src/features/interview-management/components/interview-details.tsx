@@ -5,7 +5,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { interviewApi } from "@/features/interview-management/services/interview.api";
 
-import { InvitationPanel } from "./invitation-panel";
+import { currentInvitation, forgetInvitation } from "../services/owner-invitation";
+import { InterviewDialog } from "./interview-dialog";
+import { CopyInvitation, InvitationPanel } from "./invitation-panel";
 import { InterviewStatus, ReplayPlaceholder, invitations } from "./interview-status";
 import { Icon } from "@/shared/components/icon";
 import type { Interview, CreatedInterview } from "../types/interview.types";
@@ -23,14 +25,20 @@ export function InterviewDetails({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [replacement, setReplacement] = useState<CreatedInterview>();
+  const [sharing, setSharing] = useState(false);
   const [message, setMessage] = useState("");
 
   useEffect(() => {
     let active = true;
+    const controller = new AbortController();
     interviewApi
       .get(id)
-      .then((value) => {
-        if (active) setInterview(value);
+      .then(async (value) => {
+        const link = await currentInvitation(value, controller.signal);
+        if (active) {
+          setInterview(value);
+          setReplacement(link);
+        }
       })
       .catch((cause) => {
         if (active) setError(cause instanceof Error ? cause.message : "Could not load this interview.");
@@ -40,18 +48,61 @@ export function InterviewDetails({ id }: { id: string }) {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, [id]);
 
-  const admitted = useCallback((candidateName: string) => {
-    setInterview((current) =>
-      current?.status === "NOT_STARTED" && current.invitationStatus !== "consumed"
-        ? { ...current, candidateName, invitationStatus: "consumed" }
-        : current,
-    );
-    setReplacement(undefined);
-    setMessage("");
-  }, []);
+  // Refresh the link on returning from a tab that may have rotated it.
+  useEffect(() => {
+    if (!replacement || !interview) return;
+    const controller = new AbortController();
+    const refresh = async () => {
+      const link = await currentInvitation(interview, controller.signal);
+      if (!controller.signal.aborted && !link) {
+        setReplacement(undefined);
+        setSharing(false);
+      }
+    };
+    window.addEventListener("focus", refresh);
+    const expires = Date.parse(replacement.invitationExpiresAt ?? "");
+    const ms = expires - Date.now();
+    const timer =
+      Number.isFinite(ms) && ms <= 2147483647
+        ? window.setTimeout(
+            () => {
+              forgetInvitation(id);
+              setReplacement(undefined);
+              setSharing(false);
+              setInterview((value) =>
+                value?.invitationStatus === "pending"
+                  ? { ...value, invitationStatus: "expired" }
+                  : value,
+              );
+            },
+            Math.max(0, ms),
+          )
+        : undefined;
+    return () => {
+      controller.abort();
+      window.removeEventListener("focus", refresh);
+      window.clearTimeout(timer);
+    };
+  }, [id, replacement, interview]);
+
+  const admitted = useCallback(
+    (candidateName: string) => {
+      forgetInvitation(id);
+      setSharing(false);
+      setInterview((current) =>
+        current?.status === "NOT_STARTED" && current.invitationStatus !== "consumed"
+          ? { ...current, candidateName, invitationStatus: "consumed" }
+          : current,
+      );
+      setReplacement(undefined);
+      setMessage("");
+    },
+    [id],
+  );
 
   const lifecycle = useCallback((status: "LIVE" | "ENDED", at: string) => {
     setInterview((current) => {
@@ -113,13 +164,15 @@ export function InterviewDetails({ id }: { id: string }) {
     try {
       if (cancelling) {
         setInterview(await interviewApi.cancel(id));
+        forgetInvitation(id);
         setReplacement(undefined);
         setMessage("Interview cancelled.");
       } else {
         const item = await interviewApi.regenerate(id);
         setInterview(item);
         setReplacement(item);
-        setMessage("New invitation created. The old link is no longer valid.");
+        setMessage("The previous link is no longer valid.");
+        setSharing(true);
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to update this interview.");
@@ -148,30 +201,40 @@ export function InterviewDetails({ id }: { id: string }) {
   const scheduled = interview.status === "NOT_STARTED";
   const live = interview.status === "LIVE";
   const room = (scheduled || live) && (
-    <Room id={interview.id} onAdmission={admitted} onLifecycle={lifecycle}
-      controls={live && (
-        <button
-          className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
-          disabled={busy}
-          onClick={() => void transition("end")}
-        >
-          {busy ? "Updating…" : "End Interview"}
-        </button>
-      )}
+    <Room
+      id={interview.id}
+      onAdmission={admitted}
+      onLifecycle={lifecycle}
+      controls={
+        live && (
+          <button
+            className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
+            disabled={busy}
+            onClick={() => void transition("end")}
+          >
+            {busy ? "Updating…" : "End Interview"}
+          </button>
+        )
+      }
     />
   );
-  if (live) return (
-    <>
-      {room}
-      {error && <p className="error mt-4" role="alert">{error}</p>}
-    </>
-  );
+  if (live)
+    return (
+      <>
+        {room}
+        {error && (
+          <p className="error mt-4" role="alert">
+            {error}
+          </p>
+        )}
+      </>
+    );
   const share = scheduled && ["pending", "expired"].includes(interview.invitationStatus);
   const card = "min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7";
+  const ready = interview.invitationStatus === "consumed";
   const facts = [
     ["Duration", interview.durationMinutes + " minutes"],
     ["Language", interview.programmingLanguage],
-    ["Candidate", interview.candidateName || "Not admitted"],
     ["Scheduled", dateLabel(interview.scheduledAt)],
     ["Created", dateLabel(interview.createdAt)],
     ...(interview.startedAt ? [["Started", dateLabel(interview.startedAt)]] : []),
@@ -180,120 +243,198 @@ export function InterviewDetails({ id }: { id: string }) {
   return (
     <>
       {room}
-      <div className="mb-7 flex flex-wrap items-center gap-4">
-        <h1 className="wrap-anywhere">{interview.title}</h1>
-        <InterviewStatus status={interview.status} />
+      <div className="mb-7 flex flex-wrap items-center justify-between gap-5">
+        <div className="min-w-0">
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <span className="text-xs font-semibold uppercase tracking-widest text-slate-500">
+              Interview details
+            </span>
+            <InterviewStatus status={interview.status} />
+          </div>
+          <h1 className="wrap-anywhere">{interview.title}</h1>
+        </div>
+        {scheduled && (
+          <button
+            disabled={busy}
+            onClick={() => void change("cancel")}
+            className="rounded-xl border border-rose-200 bg-white px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50"
+          >
+            Cancel interview
+          </button>
+        )}
         {interview.status === "ENDED" && <ReplayPlaceholder />}
       </div>
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(320px,1fr)]">
-        <section className={card}>
-          <h2 className="flex items-center gap-2 text-lg font-semibold">
-            <Icon name="code" />
-            Problem statement
-          </h2>
-          <p className="mt-4 whitespace-pre-wrap wrap-anywhere text-base leading-7 text-slate-700">
-            {scheduled ? "The problem statement will appear when the interview starts." : "The live workspace is closed."}
-          </p>
-          {interview.description && (
-            <p className="mt-6 whitespace-pre-wrap wrap-anywhere border-t border-slate-100 pt-4 text-slate-600">
-              {interview.description}
-            </p>
+      {error && (
+        <p role="alert" className="error mb-4 rounded-xl bg-rose-50 p-4">
+          {error}{" "}
+          <button className="text-link" onClick={() => window.location.reload()}>
+            Refresh
+          </button>
+        </p>
+      )}
+      {message && !sharing && (
+        <p role="status" className="notice mb-4 rounded-xl bg-emerald-50 p-4">
+          {message}
+        </p>
+      )}
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]">
+        <div className="grid min-w-0 gap-5">
+          <section className={card}>
+            <header className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="flex items-center gap-3 text-lg font-semibold">
+                <span className="grid size-10 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
+                  <Icon name="link" />
+                </span>
+                Candidate invitation
+              </h2>
+              <span
+                className={
+                  "rounded-full px-3 py-1 text-xs font-semibold " +
+                  (ready ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-600")
+                }
+              >
+                {invitations[interview.invitationStatus]}
+              </span>
+            </header>
+            {share && (
+              <>
+                {replacement ? (
+                  <>
+                    <p className="mt-5 text-sm leading-6 text-slate-600">
+                      Share this private link with one candidate. No account is required.
+                    </p>
+                    <CopyInvitation key={replacement.invitationLink} interview={replacement} />
+                  </>
+                ) : (
+                  <p className="mt-5 text-sm leading-6 text-slate-600">
+                    {interview.invitationStatus === "expired"
+                      ? "This invitation has expired."
+                      : "The original link is unavailable in this tab."}{" "}
+                    Regenerate a link to copy or email it. This will invalidate the previous link.
+                  </p>
+                )}
+                {interview.invitationExpiresAt && (
+                  <p className="mt-3 flex items-center gap-2 text-xs text-slate-500">
+                    <Icon name="clock" />
+                    {interview.invitationStatus === "expired" ? "Expired" : "Expires"}{" "}
+                    {dateLabel(interview.invitationExpiresAt)}
+                  </p>
+                )}
+                <div className="mt-6 flex flex-wrap items-center gap-5 border-t border-slate-100 pt-5">
+                  {replacement && (
+                    <button
+                      className="flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800"
+                      disabled={busy}
+                      onClick={() => {
+                        setMessage("");
+                        setSharing(true);
+                      }}
+                    >
+                      <Icon name="email" />
+                      Email invitation
+                    </button>
+                  )}
+                  <button
+                    className="text-link flex items-center gap-2 py-2"
+                    disabled={busy}
+                    onClick={() => void change("replace")}
+                  >
+                    <Icon name="refresh" />
+                    Regenerate link
+                  </button>
+                </div>
+              </>
+            )}
+            {!share && (
+              <p className="mt-5 text-sm leading-6 text-slate-600">
+                {ready
+                  ? "The invitation has been used. The candidate can reconnect from their original tab."
+                  : "This invitation is closed and cannot be used to join."}
+              </p>
+            )}
+          </section>
+          {scheduled && (
+            <section className={card}>
+              <h2 className="flex items-center gap-2 text-lg font-semibold">
+                <Icon name="code" /> Problem statement
+              </h2>
+              <p className="mt-3 text-sm leading-6 text-slate-600">
+                The problem statement will appear when the interview starts.
+              </p>
+              {interview.description && (
+                <p className="mt-4 whitespace-pre-wrap wrap-anywhere text-sm text-slate-600">
+                  {interview.description}
+                </p>
+              )}
+            </section>
           )}
-        </section>
-        <section className={card}>
-          <h2 className="text-lg font-semibold">Interview details</h2>
-          <dl className="mt-4 grid gap-4 text-sm">
+        </div>
+        <aside className={card}>
+          <h2 className="text-lg font-semibold">Session overview</h2>
+          <div className="my-5 flex items-center gap-3 rounded-xl bg-slate-50 p-4">
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-white text-slate-500 ring-1 ring-slate-200">
+              <Icon name="user" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs text-slate-500">Candidate</p>
+              <p className="mt-1 font-semibold wrap-anywhere">
+                {interview.candidateName || "Not admitted"}
+              </p>
+            </div>
+          </div>
+          <dl className="divide-y divide-slate-100 text-sm">
             {facts.map(([label, value]) => (
-              <div key={label} className="flex justify-between gap-5">
+              <div key={label} className="flex items-start justify-between gap-3 py-3">
                 <dt className="text-slate-500">{label}</dt>
                 <dd className="text-right font-medium wrap-anywhere">{value}</dd>
               </div>
             ))}
           </dl>
           {scheduled && (
-            <>
+            <div className="mt-4">
               <button
-                className="primary mt-5 w-full"
-                disabled={busy || interview.invitationStatus !== "consumed"}
+                className="primary w-full"
+                disabled={busy || !ready}
                 onClick={() => void transition("start")}
               >
-                Start Interview
+                Start Interview <Icon name="arrow" />
               </button>
-              {interview.invitationStatus !== "consumed" && (
-                <p className="mt-2 text-center text-sm text-slate-500">
+              {!ready && (
+                <p className="mt-3 text-center text-xs leading-5 text-slate-500">
                   Available once the candidate joins.
                 </p>
               )}
-            </>
+            </div>
           )}
-        </section>
-        <section className={card + " lg:col-span-2"}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="flex items-center gap-2 text-lg font-semibold">
-              <Icon name="link" />
-              Candidate invitation
-            </h2>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-700">
-              {invitations[interview.invitationStatus]}
-            </span>
-          </div>
+        </aside>
+      </div>
+      {sharing && share && replacement && (
+        <InterviewDialog
+          title={message ? "New invitation created" : "Email invitation"}
+          busy={busy}
+          close={() => {
+            setSharing(false);
+            setMessage("");
+          }}
+        >
           {message && (
             <p role="status" className="notice mt-3">
               {message}
             </p>
           )}
-          {error && (
-            <p role="alert" className="error mt-3">
-              {error}{" "}
-              <button className="text-link" onClick={() => window.location.reload()}>
-                Refresh
-              </button>
-            </p>
-          )}
-          {interview.consumedAt && (
-            <p className="mt-3 text-sm text-slate-600">Admitted {dateLabel(interview.consumedAt)}</p>
-          )}
-          {share &&
-            (replacement ? (
-              <div className="max-w-xl">
-                <InvitationPanel interview={replacement} busy={busy} setBusy={setBusy} />
-              </div>
-            ) : (
-              <div className="mt-4 flex flex-wrap items-end justify-between gap-4">
-                <div className="text-sm leading-6 text-slate-600">
-                  {interview.invitationExpiresAt && (
-                    <p>
-                      {interview.invitationStatus === "pending" ? "Expires" : "Expired"}{" "}
-                      {dateLabel(interview.invitationExpiresAt)}
-                    </p>
-                  )}
-                  <p>Need another copy? Replacing the link disables the previous one.</p>
-                </div>
-                <button
-                  disabled={busy}
-                  onClick={() => void change("replace")}
-                  className="text-link rounded-lg border border-blue-200 px-4 py-3 hover:bg-blue-50"
-                >
-                  Generate replacement link
-                </button>
-              </div>
-            ))}
-        </section>
-      </div>
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
-        <Link href="/dashboard" className="text-link">
-          Back to interviews
-        </Link>
-        {scheduled && (
+          <InvitationPanel interview={replacement} busy={busy} setBusy={setBusy} />
           <button
+            className="text-link mt-5 w-full py-2"
             disabled={busy}
-            onClick={() => void change("cancel")}
-            className="rounded-lg border border-rose-200 bg-white px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50"
+            onClick={() => {
+              setSharing(false);
+              setMessage("");
+            }}
           >
-            Cancel interview
+            Done
           </button>
-        )}
-      </div>
+        </InterviewDialog>
+      )}
     </>
   );
 }

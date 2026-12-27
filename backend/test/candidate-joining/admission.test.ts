@@ -848,6 +848,56 @@ test(
       }
     });
 
+    await t.test("owner date ranges, pagination, deletion and revocation", async () => {
+      const item = await createInterview(owner, {
+        title: "Date range",
+        durationMinutes: 30,
+        programmingLanguage: "Go",
+        problemStatement: "Queue",
+        scheduledAt: "2040-03-10T23:59:59Z",
+      });
+      const api = (path: string, method = "GET", user = owner) =>
+        fetch(url + "/api/interviews" + path, {
+          method,
+          headers: user ? { Authorization: "Bearer " + sign(user) } : {},
+        });
+      const range = "?dateField=scheduledAt&from=2040-03-10T00:00:00Z&until=2040-03-11T00:00:00Z";
+      const result = (await (await api(range + "&page=5&limit=1&status=NOT_STARTED")).json()).data;
+      assert.equal(result.items[0].id, item.id);
+      assert.equal(result.counts.all, 1);
+      assert.equal(result.pagination.page, 1);
+      assert.equal(
+        (await (await api(range.replace("scheduledAt", "createdAt"))).json()).data.counts.all,
+        0,
+      );
+      assert.equal(
+        (await (await api("?dateField=scheduledAt&until=2040-03-10T23:59:59Z")).json()).data.items.some(
+          (row: { id: string }) => row.id === item.id,
+        ),
+        false,
+      );
+      assert.equal((await api("?from=no")).status, 400);
+      assert.equal((await api("?dateField=invalid")).status, 400);
+      assert.equal((await api("?from=2025-02-01T00:00:00Z&until=2025-01-01T00:00:00Z")).status, 400);
+      const path = "/" + item.id;
+      assert.equal((await api(path, "DELETE", "")).status, 401);
+      assert.equal((await api(path, "DELETE", String(new Types.ObjectId()))).status, 404);
+      assert.equal((await api(path, "DELETE")).status, 200);
+      assert.equal((await api(path)).status, 404);
+      assert.equal((await api(path, "DELETE")).status, 404);
+      assert.equal((await (await api(range)).json()).data.counts.all, 0);
+      assert.equal((await join(item.invitationLink)).status, 410);
+      const live = await create();
+      await submit(live.invitationLink, { guestToken: credential(), displayName: "Alex" });
+      await transition(live.id, "start");
+      assert.equal((await api("/" + live.id, "DELETE")).status, 409);
+      await transition(live.id, "end");
+      assert.equal((await api("/" + live.id, "DELETE")).status, 200);
+      const stored = await Interview.findById(live.id).select("+codeSnapshot +deletedAt").orFail();
+      assert.equal(stored.status, "ended");
+      assert.ok(stored.deletedAt && stored.codeSnapshot);
+    });
+
     const interview = await create();
     const interviewId = interview.id;
     const replies = await Promise.all(
