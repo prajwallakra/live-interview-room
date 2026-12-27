@@ -2,7 +2,7 @@
 
 import { Room } from "@/features/candidate-joining/components/room";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { interviewApi } from "@/features/interview-management/services/interview.api";
 
 import { InvitationPanel } from "./invitation-panel";
@@ -42,6 +42,16 @@ export function InterviewDetails({ id }: { id: string }) {
       active = false;
     };
   }, [id]);
+
+  const admitted = useCallback((candidateName: string) => {
+    setInterview((current) =>
+      current?.status === "NOT_STARTED" && current.invitationStatus !== "consumed"
+        ? { ...current, candidateName, invitationStatus: "consumed" }
+        : current,
+    );
+    setReplacement(undefined);
+    setMessage("");
+  }, []);
 
   async function change(action: "cancel" | "replace") {
     if (busy || !interview) return;
@@ -134,7 +144,7 @@ export function InterviewDetails({ id }: { id: string }) {
               </div>
             ))}
           </dl>
-          {scheduled && <Room id={interview.id} />}
+          {scheduled && <Room id={interview.id} onAdmission={admitted} />}
         </section>
         <section className={card + " lg:col-span-2"}>
           <div className="flex flex-wrap items-center justify-between gap-3">

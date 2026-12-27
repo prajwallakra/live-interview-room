@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { admission, invitation } from "../validators/admission.validation.js";
-import { reserveCandidate, resolveInvitation } from "../services/admission.js";
+import { recoverCandidate, reserveCandidate, resolveInvitation } from "../services/admission.js";
 
 const unavailable = (res: Response) => {
   res
@@ -29,9 +29,20 @@ export async function admit(req: Request, res: Response) {
     return;
   }
   try {
-    const guest = await reserveCandidate(input.data.token, input.data.displayName, req.authUserId);
-    if (!guest) return unavailable(res);
-    res.status(201).json({ success: true, data: guest });
+    const { token, guestToken } = input.data;
+    if ("displayName" in input.data) {
+      const guest = await reserveCandidate(token, input.data.displayName, req.authUserId, guestToken);
+      if (guest) {
+        req.app.locals.rooms
+          ?.to(guest.interviewId)
+          .emit("room:admitted", { candidateName: input.data.displayName });
+        res.status(201).json({ success: true, data: guest });
+        return;
+      }
+    }
+    const existing = guestToken && (await recoverCandidate(token, guestToken, req.authUserId));
+    if (!existing) return unavailable(res);
+    res.json({ success: true, data: existing });
   } catch {
     res.status(503).json({ success: false, message: "Unable to join right now." });
   }

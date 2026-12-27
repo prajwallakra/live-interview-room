@@ -79,12 +79,17 @@ test(
         method: "PATCH",
         headers: { Authorization: "Bearer " + sign(owner) },
       });
-    function connect(auth: object) {
+    const disconnectedFrom = (socket: Socket) =>
+      new Promise<void>((resolve) => socket.once("disconnect", () => resolve()));
+    function connect(auth: object, inspect?: (data: unknown) => void) {
       const socket = io(url, { auth, forceNew: true, reconnection: false, transports: ["websocket"] });
       sockets.push(socket);
       return new Promise<Socket>((resolve, reject) => {
         socket.once("connect_error", reject);
-        socket.once("room:joined", () => resolve(socket));
+        socket.once("room:joined", (data) => {
+          inspect?.(data);
+          resolve(socket);
+        });
       });
     }
 
@@ -297,6 +302,116 @@ test(
       assert.equal((await request("resolve")).status, 410);
     });
 
+    const submit = (link: string, body: object, jwt?: string) =>
+      fetch(url + "/api/invites/join", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(jwt ? { Authorization: "Bearer " + jwt } : {}),
+        },
+        body: JSON.stringify({ token: link.split("/").pop(), ...body }),
+      });
+    const credential = () => randomBytes(32).toString("base64url");
+    await t.test(
+      "name validation, concurrent retries and read-only recovery preserve the winning session",
+      async () => {
+        const item = await create();
+        const guestToken = credential();
+        const recover = { guestToken, recover: true };
+        const retry = (displayName: string) => submit(item.invitationLink, { guestToken, displayName });
+        for (const name of ["  ", "x".repeat(81)]) assert.equal((await retry(name)).status, 400);
+        assert.equal(
+          (await submit(item.invitationLink, { guestToken: "bad", displayName: "Sam" })).status,
+          400,
+        );
+        assert.equal((await submit(item.invitationLink, recover)).status, 410);
+        const results = await Promise.all([retry(" Alex "), retry(" Alex ")]);
+        assert.deepEqual(results.map((r) => r.status).sort(), [200, 201]);
+        const initial = (await results[0]!.json()).data;
+        assert.deepEqual(Object.keys(initial).sort(), ["expiresAt", "interviewId"]);
+        const read = () => Interview.findById(item.id).select("+guestHash").lean().orFail();
+        const before = await read();
+        assert.equal(before.candidateName, "Alex");
+        assert.ok(before.guestHash === hashToken(guestToken));
+        const responses = await Promise.all([
+          retry("New name"),
+          ...Array.from({ length: 6 }, () => submit(item.invitationLink, recover)),
+        ]);
+        for (const r of responses) {
+          assert.equal(r.status, 200);
+          assert.deepEqual((await r.json()).data, initial);
+        }
+        assert.deepEqual(await read(), before);
+        assert.equal((await submit(item.invitationLink, recover, sign(owner))).status, 410);
+        assert.equal(
+          (await submit(item.invitationLink, { ...recover, guestToken: credential() })).status,
+          410,
+        );
+        const other = await create();
+        assert.equal(
+          (await submit(other.invitationLink, { guestToken, displayName: "Other" })).status,
+          410,
+        );
+        assert.equal((await join(other.invitationLink)).status, 201);
+        assert.equal((await submit(other.invitationLink, recover)).status, 410);
+        await cancel(item.id);
+        assert.equal((await submit(item.invitationLink, recover)).status, 410);
+      },
+    );
+    await t.test(
+      "different credentials race for one slot and recovery respects both expiries and ended rooms",
+      async () => {
+        for (const change of [
+          { guestExpiresAt: new Date(0) },
+          { invitationExpiresAt: new Date(0) },
+          { status: "ended" },
+        ]) {
+          const item = await create();
+          const tokens = [credential(), credential()];
+          const responses = await Promise.all(
+            tokens.map((guestToken) => submit(item.invitationLink, { guestToken, displayName: "Sam" })),
+          );
+          assert.deepEqual(responses.map((r) => r.status).sort(), [201, 410]);
+          const guestToken = tokens[responses.findIndex((r) => r.ok)];
+          await Interview.updateOne({ _id: item.id }, change);
+          assert.equal((await submit(item.invitationLink, { guestToken, recover: true })).status, 410);
+        }
+      },
+    );
+
+    await t.test(
+      "waiting snapshots expose only public data and inform the owner of admission",
+      async () => {
+        const item = await create();
+        const interviewId = item.id;
+        let snapshot: unknown;
+        const host = await connect({ interviewId, accessToken: sign(owner) }, (data) => {
+          snapshot = data;
+        });
+        const details = {
+          interviewId,
+          title: "Pairing",
+          durationMinutes: 45,
+          status: "NOT_STARTED",
+          connectionState: "connected",
+        };
+        assert.deepEqual(snapshot, { ...details, role: "interviewer", candidateName: null });
+        const update = new Promise<unknown>((resolve) => host.once("room:admitted", resolve));
+        const guestToken = credential();
+        assert.equal(
+          (await submit(item.invitationLink, { guestToken, displayName: " Sam " })).status,
+          201,
+        );
+        assert.deepEqual(await update, { candidateName: "Sam" });
+        const guest = await connect({ interviewId, guestToken }, (data) => {
+          snapshot = data;
+        });
+        assert.deepEqual(snapshot, { ...details, role: "candidate", candidateName: "Sam" });
+        guest.disconnect();
+        host.disconnect();
+      },
+    );
+
     const interview = await create();
     const interviewId = interview.id;
     const replies = await Promise.all(
@@ -314,13 +429,13 @@ test(
     assert.ok(record.consumedAt);
     assert.equal((await join(interview.invitationLink)).status, 410);
 
+    const ownerSocket = await connect(host);
     await t.test("refresh and reconnect preserve a single candidate identity", async () => {
-      await connect(host);
       await connect(host);
       const first = await connect(guest);
       first.disconnect();
       const refreshed = await connect(guest);
-      const closed = once(refreshed, "disconnect");
+      const closed = disconnectedFrom(refreshed);
       refreshed.io.engine.close();
       await closed;
       await connect(guest);
@@ -353,7 +468,7 @@ test(
     });
 
     await t.test("cancellation disconnects current sockets and blocks re-entry", async () => {
-      const disconnected = once(sockets[0]!, "disconnect");
+      const disconnected = disconnectedFrom(ownerSocket);
       assert.equal((await cancel(interviewId)).status, 200);
       await disconnected;
       await assert.rejects(connect(host), /denied/);

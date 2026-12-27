@@ -61,6 +61,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   );
   const api = createServer(app);
   const rooms = attachRooms(api);
+  app.locals.rooms = rooms;
   api.listen(0, "127.0.0.1");
   await once(api, "listening");
   t.after(() => rooms.close());
@@ -162,6 +163,27 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   assert.equal(new URL(host.url()).pathname, "/interviews/" + own.id);
   assert.equal((await Interview.findById(own.id)).consumedAt, undefined);
   await host.close();
+  await t.test("existing owner details update on admission without a reload", async () => {
+    const item = await create(owner._id);
+    const details = await open(item.invitationLink);
+    await details.getByText("Connected as interviewer.").waitFor();
+    await details.getByText("Not admitted").waitFor();
+    const result = await fetch(apiOrigin + "/api/invites/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        token: item.invitationLink.split("/").pop(),
+        displayName: "Jordan",
+        guestToken: randomBytes(32).toString("base64url"),
+      }),
+    });
+    assert.equal(result.status, 201);
+    await details.getByText("Jordan").waitFor();
+    await details.getByText("Candidate admitted").waitFor();
+    assert.equal(await details.getByText("Generate replacement link").count(), 0);
+    assert.ok((await session(details)) === saved);
+    await details.close();
+  });
   await first.close();
   const restored = await open(origin + "/dashboard");
   await dashboard(restored);
@@ -217,4 +239,81 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   await anonymous.reload();
   await anonymous.getByText(/Wait for the interviewer/).waitFor();
   assert.equal(admissions, 2);
+
+  await t.test(
+    "lost response recovers on reload without changing the session or exposing the problem",
+    async () => {
+      const item = await create(owner._id);
+      const page = await open(item.invitationLink);
+      await page.setViewportSize({ width: 375, height: 812 });
+      const field = page.getByLabel("Display name");
+      await field.fill("   ");
+      const submit = page.getByRole("button", { name: "Join interview" });
+      await submit.click();
+      await page.getByText(/Enter a display name/).waitFor();
+      assert.equal(admissions, 2);
+      await page.route(
+        "**/api/invites/join",
+        async (route) => {
+          const response = await route.fetch({ url: apiOrigin + "/api/invites/join" });
+          assert.equal(response.status(), 201);
+          assert.deepEqual(Object.keys((await response.json()).data).sort(), [
+            "expiresAt",
+            "interviewId",
+          ]);
+          await route.abort("failed");
+        },
+        { times: 1 },
+      );
+      await field.fill(" Taylor ");
+      await submit.click();
+      await page.getByText(/Connection interrupted/).waitFor();
+      const before = await Interview.findById(item.id).select("+guestHash").lean();
+      assert.equal(before.candidateName, "Taylor");
+      assert.ok(before.consumedAt);
+      const denied = await open(item.invitationLink);
+      await denied.locator("main").getByRole("alert").waitFor();
+      await denied.close();
+      await page.reload();
+      await page.getByText("Waiting for interviewer").waitFor();
+      await page.getByText("Taylor").waitFor();
+      await page.getByText("Pairing").waitFor();
+      await page.getByText("30 minutes").waitFor();
+      assert.equal(new URL(page.url()).pathname, "/room/" + item.id);
+      assert.ok(!(await page.locator("main").innerText()).includes("Implement a queue"));
+      assert.ok(
+        await page.evaluate((id) => {
+          const key = sessionStorage.getItem("interview.guest." + id);
+          return (
+            !!key &&
+            !location.href.includes(key) &&
+            !JSON.stringify(localStorage).includes(key) &&
+            !Object.keys(sessionStorage).some((k) => k.startsWith("interview.pending.")) &&
+            document.documentElement.scrollWidth <= innerWidth
+          );
+        }, item.id),
+      );
+      await page.reload();
+      await page.getByText("Taylor").waitFor();
+      const after = await Interview.findById(item.id).select("+guestHash").lean();
+      assert.ok(before.guestHash === after.guestHash);
+      assert.deepEqual(before.guestExpiresAt, after.guestExpiresAt);
+      assert.deepEqual(before.consumedAt, after.consumedAt);
+      await page.close();
+    },
+  );
+  await t.test("blocked session storage leaves invitation unused", async () => {
+    const item = await create(owner._id);
+    const page = await open(item.invitationLink);
+    await page.getByLabel("Display name").fill("Lee");
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException("Blocked", "QuotaExceededError");
+      };
+    });
+    await page.getByRole("button", { name: "Join interview" }).click();
+    await page.getByText(/Allow session storage/).waitFor();
+    assert.equal((await Interview.findById(item.id)).consumedAt, undefined);
+    await page.close();
+  });
 });

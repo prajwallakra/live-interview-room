@@ -20,8 +20,13 @@ export async function resolveInvitation(token: string, userId?: string) {
   return room.consumedAt ? null : { role: "candidate" };
 }
 
-export async function reserveCandidate(token: string, displayName: string, userId?: string) {
-  const guestToken = randomBytes(32).toString("base64url");
+export async function reserveCandidate(
+  token: string,
+  displayName: string,
+  userId?: string,
+  credential?: string,
+) {
+  const guestToken = credential ?? randomBytes(32).toString("base64url");
 
   // One write reserves the only candidate identity, even across server processes.
   const room = await Interview.findOneAndUpdate(
@@ -43,7 +48,25 @@ export async function reserveCandidate(token: string, displayName: string, userI
       },
     ],
     { updatePipeline: true, returnDocument: "after" },
-  ).select("_id guestExpiresAt");
+  )
+    .select("_id guestExpiresAt")
+    .catch((error: unknown) => {
+      // The unique guest digest prevents using the same bearer in two interviews.
+      if (error instanceof Error && "code" in error && error.code === 11000) return null;
+      throw error;
+    });
   if (!room) return null;
-  return { interviewId: room.id, guestToken, expiresAt: room.guestExpiresAt };
+  return { interviewId: room.id, ...(credential ? {} : { guestToken }), expiresAt: room.guestExpiresAt };
+}
+
+// Recovery is read-only. Even a retry cannot renew a session or reserve a new slot.
+export async function recoverCandidate(token: string, guestToken: string, userId?: string) {
+  const room = await Interview.findOne({
+    ...activeInvite(token),
+    guestHash: hashToken(guestToken),
+    consumedAt: { $type: "date" },
+    $and: [{ $expr: { $gt: ["$guestExpiresAt", "$$NOW"] } }],
+    ...(userId ? { interviewerId: { $ne: userId } } : {}),
+  }).select("_id guestExpiresAt");
+  return room ? { interviewId: room.id, expiresAt: room.guestExpiresAt } : null;
 }

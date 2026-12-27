@@ -50,7 +50,7 @@ const interviewSchema = new Schema<InterviewDocument>(
     invitationExpiresAt: { type: Date, required: true },
     consumedAt: Date,
     candidateName: { type: String, trim: true, maxlength: 80 },
-    guestHash: { type: String, select: false },
+    guestHash: { type: String, select: false, unique: true, sparse: true },
     guestExpiresAt: Date,
     status: {
       type: String,

@@ -55,17 +55,24 @@ export function attachRooms(server: HttpServer) {
     try {
       await socket.join(id);
       // Cancellation may have occurred between handshake validation and joining.
-      if (
-        !(await Interview.exists({ _id: id, status: "scheduled" })) ||
-        !socket.connected ||
-        until <= Date.now()
-      ) {
+      const room = await Interview.findOne({ _id: id, status: "scheduled" })
+        .select("title candidateName durationMinutes")
+        .lean();
+      if (!room || !socket.connected || until <= Date.now()) {
         socket.disconnect(true);
         return;
       }
       const timer = setTimeout(() => socket.disconnect(true), until - Date.now());
       socket.once("disconnect", () => clearTimeout(timer));
-      socket.emit("room:joined", { interviewId: id, role });
+      socket.emit("room:joined", {
+        interviewId: id,
+        role,
+        title: room.title,
+        candidateName: room.candidateName ?? null,
+        durationMinutes: room.durationMinutes,
+        status: "NOT_STARTED",
+        connectionState: "connected",
+      });
     } catch {
       socket.disconnect(true);
     }
