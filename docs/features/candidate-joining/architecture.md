@@ -12,8 +12,8 @@ Run `TEST_MONGO_PORT=27017 npm test` from backend with a disposable local MongoD
 
 A sparse unique index on guestHash prevents two interviews from sharing an active credential. Ensure this index is present when automatic index creation is disabled. Guest credentials belong in request bodies and Socket.IO auth over TLS, never in URLs or logs. Interviewer JWT storage is independent.
 
-The initial reservation still uses one atomic update. Recovery matches both digests on the same scheduled interview, requires a consumption timestamp, excludes its verified owner and checks both expiry dates against database time. It returns only the existing interview ID and expiry. No credential, name or timestamp is written. A recovered guest subsequently connects using the ordinary room authorization checks.
+The initial reservation still uses one atomic update. Recovery matches both digests on the same scheduled or live interview, requires a consumption timestamp, excludes its verified owner and checks both expiry dates against database time. It returns only the existing interview ID and expiry. No credential, name or timestamp is written. A recovered guest subsequently connects using the ordinary room authorization checks.
 
-The socket snapshot selects only title, candidate name and duration from the authorized interview and explicitly adds the room ID, participant role, waiting status and connection state. The problem statement stays on the owner API. The candidate UI never requests that API.
+The waiting snapshot exposes only title, candidate name and duration from the authorized interview and explicitly adds the room ID, participant role, waiting status and connection state. The problem statement is available to guests only in a live snapshot. The candidate UI never requests that API.
 
 The browser regression suite drops a successful admission response, verifies that a separate tab cannot reuse the link and reloads the original tab to check recovery. It also covers blocked session storage. Run frontend/test/session.browser.mjs after both builds with TEST_MONGO_PORT, playwright-core and a local Chromium executable available.

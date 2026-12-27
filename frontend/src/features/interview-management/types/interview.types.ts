@@ -11,6 +11,7 @@ export interface Interview {
   status: "NOT_STARTED" | "LIVE" | "ENDED" | "CANCELLED";
   invitationExpiresAt?: string;
   consumedAt?: string;
+  guestExpiresAt?: string;
   startedAt?: string;
   endedAt?: string;
   createdAt: string;

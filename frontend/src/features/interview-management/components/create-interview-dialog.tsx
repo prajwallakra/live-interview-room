@@ -1,3 +1,4 @@
+import { languages } from "@/features/live-collaboration/utils/languages";
 import { InvitationPanel } from "./invitation-panel";
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -132,21 +133,7 @@ export function CreateInterviewDialog({ close, created }: { close: () => void; c
               <label>
                 Programming language
                 <select name="programmingLanguage" className={field} defaultValue="JavaScript">
-                  {[
-                    "JavaScript",
-                    "TypeScript",
-                    "Python",
-                    "Java",
-                    "C++",
-                    "C",
-                    "C#",
-                    "Go",
-                    "Rust",
-                    "Ruby",
-                    "PHP",
-                    "Kotlin",
-                    "Swift",
-                  ].map((language) => (
+                  {Object.keys(languages).map((language) => (
                     <option key={language}>{language}</option>
                   ))}
                 </select>

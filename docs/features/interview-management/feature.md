@@ -6,7 +6,7 @@ The MVP supports authenticated interview creation, owner-scoped listing and deta
 
 ## Scope and behavior
 
-- Create an interview with a title, problem statement, duration and optional language and scheduling settings. The owner can review the problem from interview details.
+- Create an interview with a title, problem statement, duration and optional language and scheduling settings. The owner and candidate see the problem in the live workspace after start.
 - Copy the link or send it via Brevo from the confirmation dialog. Emailing does not admit a candidate. Whoever redeems the private link first occupies the single candidate slot.
 - Filter and page through interviews created by the authenticated interviewer and open one of their details.
 - Cancel a Not Started interview. Its status becomes `CANCELLED` and the invitation hash is replaced, revoking the issued link; the candidate admission endpoint and Socket.IO reject cancelled records.
@@ -21,4 +21,4 @@ The MVP supports authenticated interview creation, owner-scoped listing and deta
 - API DTOs never include the invitation token hash.
 - The dashboard handles loading, empty, error, create success, and cancellation states.
 
-The Live and Ended filters read stored status. Starting, ending and recording interviews are later features. The UI shows replay as unavailable until recordings exist.
+The Live and Ended filters read stored status. Owners can [start and end interviews](../live-collaboration/design.md). Recording remains future work. The UI shows replay as unavailable until recordings exist.

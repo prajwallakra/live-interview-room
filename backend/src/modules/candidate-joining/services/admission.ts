@@ -63,6 +63,7 @@ export async function reserveCandidate(
 export async function recoverCandidate(token: string, guestToken: string, userId?: string) {
   const room = await Interview.findOne({
     ...activeInvite(token),
+    status: { $in: ["scheduled", "live"] },
     guestHash: hashToken(guestToken),
     consumedAt: { $type: "date" },
     $and: [{ $expr: { $gt: ["$guestExpiresAt", "$$NOW"] } }],

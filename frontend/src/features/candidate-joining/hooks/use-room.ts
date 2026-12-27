@@ -3,9 +3,20 @@ import { io } from "socket.io-client";
 import { getAccessToken } from "@/features/authentication/services/auth-storage";
 import { apiUrl } from "@/shared/services/api";
 import { guestKey } from "../services/invitation.api";
-import type { RoomSnapshot, RoomState } from "../types/room.types";
+import type {
+  RoomSnapshot,
+  RoomState,
+  LifecycleListener,
+  WorkspaceState,
+  SaveState,
+} from "../types/room.types";
 
-export function useRoom(id: string, guest: boolean, onAdmission?: (name: string) => void) {
+export function useRoom(
+  id: string,
+  guest: boolean,
+  onAdmission?: (name: string) => void,
+  onLifecycle?: LifecycleListener,
+) {
   const [room, setRoom] = useState<RoomState>({ state: "connecting" });
   useEffect(() => {
     let active = true;
@@ -25,15 +36,46 @@ export function useRoom(id: string, guest: boolean, onAdmission?: (name: string)
       const socket = io(apiUrl, {
         auth: { interviewId: id, ...(guest ? { guestToken: token } : { accessToken: token }) },
       });
-      socket.on("room:joined", (room: RoomSnapshot) => {
+      let ended = false;
+      function snapshot(room: RoomSnapshot) {
+        if (ended) return;
         if (room.interviewId !== id || room.role !== (guest ? "candidate" : "interviewer")) return;
-        setRoom({ state: "connected", room });
+        setRoom({ state: "connected", socket, room });
         if (room.candidateName) onAdmission?.(room.candidateName);
+        if (room.status === "LIVE") onLifecycle?.("LIVE", room.startedAt);
+      }
+      socket.on("doc:save", (save: SaveState) => {
+        if (ended) return;
+        setRoom((current) =>
+          current.state === "connected" && current.socket === socket && current.room.status === "LIVE"
+            ? { ...current, save }
+            : current,
+        );
       });
+      socket.on("workspace:state", (workspace: WorkspaceState) => {
+        if (ended) return;
+        setRoom((current) =>
+          current.state === "connected" && current.socket === socket && current.room.status === "LIVE"
+            ? { ...current, workspace }
+            : current,
+        );
+      });
+      socket.on("room:joined", snapshot);
+      socket.on("interview:started", snapshot);
+      socket.on(
+        "interview:ended",
+        ({ interviewId, endedAt }: { interviewId: string; endedAt: string }) => {
+          if (interviewId !== id) return;
+          ended = true;
+          setRoom({ state: "ended" });
+          onLifecycle?.("ENDED", endedAt);
+        },
+      );
       socket.on("room:admitted", ({ candidateName }: { candidateName: string }) =>
         onAdmission?.(candidateName),
       );
       const interrupted = () => {
+        if (ended) return;
         if (socket.active) setRoom({ state: "reconnecting" });
         else
           unavailable(
@@ -53,6 +95,6 @@ export function useRoom(id: string, guest: boolean, onAdmission?: (name: string)
       socket?.removeAllListeners();
       socket?.disconnect();
     };
-  }, [id, guest, onAdmission]);
+  }, [id, guest, onAdmission, onLifecycle]);
   return room;
 }

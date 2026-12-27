@@ -6,6 +6,7 @@ import {
   create,
   detail,
   invite,
+  lifecycle,
   list,
   regenerate,
 } from "../controllers/interview.controller.js";
@@ -18,6 +19,8 @@ router.get("/", list);
 router.get("/:id", detail);
 router.post("/:id/send-invitation", invite);
 router.post("/:id/regenerate-invitation", regenerate);
+router.patch("/:id/start", lifecycle("start"));
+router.patch("/:id/end", lifecycle("end"));
 router.patch("/:id/cancel", cancel);
 
 export default router;

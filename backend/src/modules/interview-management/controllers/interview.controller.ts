@@ -1,9 +1,13 @@
+import type { Server } from "socket.io";
+import { closeDocument, openDocument, setEnding } from "../../live-collaboration/sockets/document.socket.js";
+import { notifyLifecycle } from "../../candidate-joining/sockets/room.socket.js";
 import { sendInvitation } from "../services/invitation.service.js";
 import type { Request, Response } from "express";
 import { Types } from "mongoose";
 import { z } from "zod";
 
 import {
+  transitionInterview,
   cancelInterview,
   createInterview,
   getInterview,
@@ -151,4 +155,72 @@ export async function regenerate(req: Request, res: Response) {
   } catch (error) {
     sendServiceError(res, error);
   }
+}
+
+class SaveFailed extends Error {}
+
+async function endInterview(io: Server, owner: string, id: string) {
+  // Verify ownership before freezing a shared session. The final database
+  // transition checks owner, status and the successfully flushed revision again.
+  const current = await getInterview(owner, id);
+  if (current.status !== "LIVE") throw new InterviewConflictError("Only a live interview can be ended.");
+  const session = await openDocument(io, id).catch(async () => {
+    if ((await getInterview(owner, id)).status !== "LIVE")
+      throw new InterviewConflictError("The interview has already ended.");
+    throw new SaveFailed();
+  });
+  if (session.ending) throw new InterviewConflictError("The interview is already ending.");
+  setEnding(io,id,true);
+  let revision: number;
+  try {
+    revision = await session.writer.flush();
+  } catch {
+    setEnding(io,id,false);
+    throw new SaveFailed();
+  }
+  try {
+    return await transitionInterview(owner, id, "end", revision);
+  } catch (error) {
+    // Resolve an ambiguous write acknowledgement before re-enabling edits.
+    const latest = await getInterview(owner, id).catch(() => {
+      // The document is durable. Drop this frozen session and require fresh
+      // database authorization rather than let a possibly ended room edit.
+      closeDocument(io, id);
+      io.in(id).disconnectSockets(true);
+      throw error;
+    });
+    if (latest.status === "ENDED") return latest;
+    setEnding(io,id,false);
+    throw error;
+  }
+}
+
+export function lifecycle(action: "start" | "end") {
+  return async (req: Request, res: Response): Promise<void> => {
+    const owner = authenticatedOwnerId(req, res);
+    if (!owner) return;
+    const id = req.params.id;
+    if (typeof id !== "string" || !validId(id))
+      return sendServiceError(res, new InterviewNotFoundError());
+    try {
+      const io: Server = req.app.locals.rooms;
+      const data =
+        action === "end"
+          ? await endInterview(io, owner, id.toLowerCase())
+          : await transitionInterview(owner, id, "start");
+      await notifyLifecycle(io, data);
+      res.set("Cache-Control", "no-store").json({ success: true, data });
+    } catch (error) {
+      if (error instanceof SaveFailed) {
+        res
+          .status(503)
+          .json({
+            success: false,
+            message: "Could not save the final document. The interview remains live. Retry ending it.",
+          });
+        return;
+      }
+      sendServiceError(res, error);
+    }
+  };
 }

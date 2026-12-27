@@ -1,9 +1,16 @@
+import {
+  attachDocument,
+  publishWorkspace,
+  openDocument,
+  closeDocument,
+} from "../../live-collaboration/sockets/document.socket.js";
 import type { Server as HttpServer } from "node:http";
 import jwt from "jsonwebtoken";
+import type { InterviewView } from "../../interview-management/services/interview.service.js";
 import { Server } from "socket.io";
 import { z } from "zod";
 import { getJwtSecret } from "../../../shared/config/jwt.js";
-import Interview from "../../interview-management/models/interview.model.js";
+import Interview, { type InterviewStatus } from "../../interview-management/models/interview.model.js";
 import { hashToken } from "../../../shared/utils/token.js";
 
 const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
@@ -15,7 +22,8 @@ const credentials = z.union([
 
 export async function authorizeRoom(auth: unknown) {
   const input = credentials.parse(auth);
-  const filter = { _id: input.interviewId, status: "scheduled" } as const;
+  const allowed: InterviewStatus[] = ["scheduled", "live"];
+  const filter = { _id: input.interviewId, status: { $in: allowed } };
   if ("guestToken" in input) {
     const room = await Interview.findOne({
       ...filter,
@@ -38,6 +46,54 @@ export async function authorizeRoom(auth: unknown) {
   return { id: input.interviewId, role: "interviewer", until: claims.exp * 1000 };
 }
 
+type PublicRoom = Pick<
+  InterviewView,
+  | "title"
+  | "candidateName"
+  | "durationMinutes"
+  | "problemStatement"
+  | "programmingLanguage"
+  | "startedAt"
+>;
+
+function liveSnapshot(id: string, role: string, room: PublicRoom) {
+  return {
+    interviewId: id,
+    role,
+    title: room.title,
+    candidateName: room.candidateName ?? null,
+    durationMinutes: room.durationMinutes,
+    status: "LIVE",
+    connectionState: "connected",
+    startedAt: room.startedAt,
+    programmingLanguage: room.programmingLanguage,
+    problemStatement: room.problemStatement ?? "",
+  };
+}
+
+// One local server. Only deliver live content to still-authorized room members.
+export async function notifyLifecycle(io: Server, interview: InterviewView) {
+  const { id } = interview;
+  if (interview.status === "ENDED") {
+    io.to(id).emit("interview:ended", { interviewId: id, status: "ENDED", endedAt: interview.endedAt });
+    closeDocument(io, id);
+    io.in(id).disconnectSockets(true);
+    return;
+  }
+  if (interview.status !== "LIVE") return;
+  const { language: programmingLanguage } = await openDocument(io, id);
+  for (const socketId of io.of("/").adapter.rooms.get(id) ?? []) {
+    const socket = io.sockets.sockets.get(socketId);
+    if (!socket || socket.data.id !== id || socket.data.until <= Date.now()) continue;
+    socket.data.live = true;
+    socket.emit(
+      "interview:started",
+      liveSnapshot(id, socket.data.role, { ...interview, programmingLanguage }),
+    );
+  }
+  publishWorkspace(io, id);
+}
+
 export function attachRooms(server: HttpServer) {
   const io = new Server(server, {
     cors: { origin: process.env.CLIENT_URL || "http://localhost:3000" },
@@ -53,10 +109,13 @@ export function attachRooms(server: HttpServer) {
   io.on("connection", async (socket) => {
     const { id, role, until } = socket.data;
     try {
+      attachDocument(socket);
       await socket.join(id);
       // Cancellation may have occurred between handshake validation and joining.
-      const room = await Interview.findOne({ _id: id, status: "scheduled" })
-        .select("title candidateName durationMinutes")
+      const room = await Interview.findOne({ _id: id, status: { $in: ["scheduled", "live"] } })
+        .select(
+          "title candidateName durationMinutes status startedAt problemStatement programmingLanguage",
+        )
         .lean();
       if (!room || !socket.connected || until <= Date.now()) {
         socket.disconnect(true);
@@ -64,6 +123,19 @@ export function attachRooms(server: HttpServer) {
       }
       const timer = setTimeout(() => socket.disconnect(true), until - Date.now());
       socket.once("disconnect", () => clearTimeout(timer));
+      // A start event may have overtaken the post-join database read.
+      if (room.status === "live") {
+        const { language: programmingLanguage } = await openDocument(io, id);
+        if (!socket.connected || until <= Date.now()) {
+          socket.disconnect(true);
+          return;
+        }
+        socket.data.live = true;
+        socket.emit("room:joined", liveSnapshot(id, role, { ...room, programmingLanguage }));
+        publishWorkspace(io, id);
+        return;
+      }
+      if (socket.data.live) return;
       socket.emit("room:joined", {
         interviewId: id,
         role,

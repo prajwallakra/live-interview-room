@@ -1,4 +1,6 @@
 import "dotenv/config";
+import mongoose from "mongoose";
+import { flushDocuments } from "./modules/live-collaboration/sockets/document.socket.js";
 
 import cors from "cors";
 import express from "express";
@@ -46,3 +48,31 @@ const startServer = async (): Promise<void> => {
 };
 
 void startServer();
+
+let stopping = false;
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  const rooms = app.locals.rooms;
+  const closing = rooms.close();
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await flushDocuments(rooms);
+        break;
+      } catch {
+        if (attempt >= 3) throw new Error("Shutdown save failed");
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+  } catch {
+    console.error("Shutdown could not confirm all pending interview saves.");
+    process.exitCode = 1;
+  } finally {
+    await closing;
+    await mongoose.disconnect();
+  }
+}
+
+process.once("SIGTERM", shutdown);
+process.once("SIGINT", shutdown);

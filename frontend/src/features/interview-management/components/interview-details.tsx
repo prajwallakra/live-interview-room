@@ -53,6 +53,49 @@ export function InterviewDetails({ id }: { id: string }) {
     setMessage("");
   }, []);
 
+  const lifecycle = useCallback((status: "LIVE" | "ENDED", at: string) => {
+    setInterview((current) => {
+      if (!current || current.status === "ENDED" || current.status === "CANCELLED") return current;
+      return status === "LIVE"
+        ? { ...current, status, startedAt: at, invitationStatus: "consumed" }
+        : { ...current, status, endedAt: at, invitationStatus: "revoked" };
+    });
+    setReplacement(undefined);
+  }, []);
+
+  async function transition(action: "start" | "end") {
+    if (busy || !interview) return;
+    if (
+      action === "end" &&
+      !window.confirm("End this interview for both participants? You cannot restart it.")
+    )
+      return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      if (action === "start") {
+        // A new admission event deliberately omits session metadata.
+        const current = interview.guestExpiresAt ? interview : await interviewApi.get(id);
+        const remaining = Date.parse(current.guestExpiresAt ?? "") - Date.now();
+        if (
+          remaining > 0 &&
+          remaining < current.durationMinutes * 60000 &&
+          !window.confirm(
+            "The candidate’s session expires before the full interview duration. Start anyway?",
+          )
+        )
+          return;
+      }
+      const result = await interviewApi[action](id);
+      setInterview((current) => (current?.status === "ENDED" ? current : result));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Unable to update this interview.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function change(action: "cancel" | "replace") {
     if (busy || !interview) return;
     const cancelling = action === "cancel";
@@ -103,6 +146,26 @@ export function InterviewDetails({ id }: { id: string }) {
   if (!interview) return null;
 
   const scheduled = interview.status === "NOT_STARTED";
+  const live = interview.status === "LIVE";
+  const room = (scheduled || live) && (
+    <Room id={interview.id} onAdmission={admitted} onLifecycle={lifecycle}
+      controls={live && (
+        <button
+          className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
+          disabled={busy}
+          onClick={() => void transition("end")}
+        >
+          {busy ? "Updating…" : "End Interview"}
+        </button>
+      )}
+    />
+  );
+  if (live) return (
+    <>
+      {room}
+      {error && <p className="error mt-4" role="alert">{error}</p>}
+    </>
+  );
   const share = scheduled && ["pending", "expired"].includes(interview.invitationStatus);
   const card = "min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7";
   const facts = [
@@ -111,9 +174,12 @@ export function InterviewDetails({ id }: { id: string }) {
     ["Candidate", interview.candidateName || "Not admitted"],
     ["Scheduled", dateLabel(interview.scheduledAt)],
     ["Created", dateLabel(interview.createdAt)],
+    ...(interview.startedAt ? [["Started", dateLabel(interview.startedAt)]] : []),
+    ...(interview.endedAt ? [["Ended", dateLabel(interview.endedAt)]] : []),
   ];
   return (
     <>
+      {room}
       <div className="mb-7 flex flex-wrap items-center gap-4">
         <h1 className="wrap-anywhere">{interview.title}</h1>
         <InterviewStatus status={interview.status} />
@@ -126,7 +192,7 @@ export function InterviewDetails({ id }: { id: string }) {
             Problem statement
           </h2>
           <p className="mt-4 whitespace-pre-wrap wrap-anywhere text-base leading-7 text-slate-700">
-            {interview.problemStatement || "No problem statement was saved for this interview."}
+            {scheduled ? "The problem statement will appear when the interview starts." : "The live workspace is closed."}
           </p>
           {interview.description && (
             <p className="mt-6 whitespace-pre-wrap wrap-anywhere border-t border-slate-100 pt-4 text-slate-600">
@@ -144,7 +210,22 @@ export function InterviewDetails({ id }: { id: string }) {
               </div>
             ))}
           </dl>
-          {scheduled && <Room id={interview.id} onAdmission={admitted} />}
+          {scheduled && (
+            <>
+              <button
+                className="primary mt-5 w-full"
+                disabled={busy || interview.invitationStatus !== "consumed"}
+                onClick={() => void transition("start")}
+              >
+                Start Interview
+              </button>
+              {interview.invitationStatus !== "consumed" && (
+                <p className="mt-2 text-center text-sm text-slate-500">
+                  Available once the candidate joins.
+                </p>
+              )}
+            </>
+          )}
         </section>
         <section className={card + " lg:col-span-2"}>
           <div className="flex flex-wrap items-center justify-between gap-3">

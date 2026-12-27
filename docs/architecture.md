@@ -2,14 +2,14 @@
 
 ## Current repository state
 
-Frontend routes live in `frontend/src/app`. Feature components, hooks, types and API calls live under `frontend/src/features/{authentication,interview-management,candidate-joining}`. Shared icons, branding and API origin live in `frontend/src/shared`.
+Frontend routes live in `frontend/src/app`. Feature components, hooks, types and API calls live under `frontend/src/features/{authentication,interview-management,candidate-joining,live-collaboration}`. Shared icons, branding and API origin live in `frontend/src/shared`.
 
 Express mounts HTTP routes and Socket.IO in `backend/src/server.ts`. The same feature names are used under `backend/src/modules`. Shared database connection, JWT configuration and middleware, health routes, token hashing and Brevo transport live in `backend/src/shared`. Backend tests mirror feature names under `backend/test`.
 
 - Authentication supports password and Google login, email OTP verification, resend and JWT profile access. OTP delivery supports SMTP or Brevo.
 - [Interview management](features/interview-management/design.md) includes creation, filtering, pagination, cancellation and optional invitation email.
 - [Candidate joining](features/candidate-joining/architecture.md) handles single-use admission, guest credentials and authenticated room connections.
-- MongoDB stores User, Otp and Interview documents. Session lifecycle controls, live editing, timer, private notes and replay remain planned.
+- MongoDB stores User, Otp and Interview documents. Owner-only start and end controls are implemented. [Live editing](features/live-collaboration/architecture.md) uses one Socket.IO server with a live Yjs document per interview and a latest snapshot in MongoDB. Timer, private notes and replay remain planned.
 
 ## Target architecture (proposed)
 

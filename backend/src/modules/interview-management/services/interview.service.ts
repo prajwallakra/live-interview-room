@@ -37,6 +37,7 @@ export interface InterviewView {
   status: (typeof apiStatus)[InterviewDocument["status"]];
   invitationExpiresAt: Date;
   consumedAt?: Date;
+  guestExpiresAt?: Date;
   startedAt?: Date;
   endedAt?: Date;
   createdAt: Date;
@@ -56,6 +57,7 @@ const toView = (interview: InterviewDocument): InterviewView => {
     status: apiStatus[interview.status],
     invitationExpiresAt: interview.invitationExpiresAt,
     ...(interview.consumedAt && { consumedAt: interview.consumedAt }),
+    ...(interview.guestExpiresAt && { guestExpiresAt: interview.guestExpiresAt }),
     ...(interview.startedAt && { startedAt: interview.startedAt }),
     ...(interview.endedAt && { endedAt: interview.endedAt }),
     invitationStatus: ["cancelled", "ended"].includes(interview.status)
@@ -190,6 +192,41 @@ export const cancelInterview = async (
   if (current.status === "CANCELLED") return current;
   throw new InterviewConflictError("Only interviews that have not started can be cancelled.");
 };
+
+export async function transitionInterview(
+  interviewerId: string,
+  interviewId: string,
+  action: "start" | "end",
+  finalRevision?: number,
+): Promise<InterviewView> {
+  const owner = { _id: interviewId, interviewerId };
+  const starting = action === "start";
+  if (!starting && !finalRevision) throw new Error("Final document revision required");
+  // Check ownership, state and admission in the same write as the transition.
+  const interview = await Interview.findOneAndUpdate(
+    starting
+      ? {
+          ...owner,
+          status: "scheduled",
+          consumedAt: { $type: "date" },
+          guestHash: { $type: "string", $regex: /^[a-f0-9]{64}$/ },
+          guestExpiresAt: { $type: "date" },
+          $expr: { $gt: ["$guestExpiresAt", "$$NOW"] },
+        }
+      : { ...owner, status: "live", snapshotRevision: finalRevision! },
+    starting
+      ? { $set: { status: "live" }, $currentDate: { startedAt: true } }
+      : { $set: { status: "ended" }, $currentDate: { endedAt: true }, $unset: { guestHash: 1 } },
+    { returnDocument: "after", runValidators: true },
+  );
+  if (interview) return toView(interview);
+  if (!(await Interview.exists(owner))) throw new InterviewNotFoundError();
+  throw new InterviewConflictError(
+    starting
+      ? "Start requires a waiting interview and an admitted candidate with an active session."
+      : "Only a live interview can be ended.",
+  );
+}
 
 export async function interviewPage(
   interviewerId: string,

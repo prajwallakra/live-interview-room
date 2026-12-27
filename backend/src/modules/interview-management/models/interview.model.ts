@@ -10,6 +10,9 @@ export interface InterviewDocument extends Document {
   invitationEmailAt?: Date;
   durationMinutes: number;
   programmingLanguage: string;
+  codeSnapshot?: Buffer;
+  snapshotRevision?: number;
+  snapshotSavedAt?: Date;
   scheduledAt?: Date;
   startedAt?: Date;
   endedAt?: Date;
@@ -43,6 +46,9 @@ const interviewSchema = new Schema<InterviewDocument>(
       trim: true,
       maxlength: 40,
     },
+    codeSnapshot: { type: Buffer, select: false },
+    snapshotRevision: { type: Number, min: 1, select: false },
+    snapshotSavedAt: { type: Date, select: false },
     scheduledAt: Date,
     startedAt: Date,
     endedAt: Date,

@@ -16,6 +16,7 @@ const express = backend("express");
 const User = backend("./dist/modules/authentication/models/user.model.js").default;
 const Interview = backend("./dist/modules/interview-management/models/interview.model.js").default;
 const { createInterview } = backend("./dist/modules/interview-management/services/interview.service.js");
+const { flushDocuments } = backend("./dist/modules/live-collaboration/sockets/document.socket.js");
 const { attachRooms } = backend("./dist/modules/candidate-joining/sockets/room.socket.js");
 
 test("interviewer tabs, invitation routing and independent guest sessions", async (t) => {
@@ -29,13 +30,11 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     await mongoose.disconnect();
   });
   const password = randomBytes(24).toString("hex");
-  const owner = await User.create({
-    name: "Alex",
-    email: "alex@example.test",
-    passwordHash: await backend("bcrypt").hash(password, 4),
-    emailVerified: true,
-    authProviders: ["local"],
-  });
+  const email = "alex@example.test";
+  process.env.EMAIL_PROVIDER = "brevo";
+  process.env.OTP_SECRET = randomBytes(32).toString("hex");
+  process.env.BREVO_API_KEY = randomBytes(32).toString("hex");
+  process.env.BREVO_SENDER_EMAIL = "sender@example.test";
   const web = next({ dev: false, dir: fileURLToPath(new URL("../", import.meta.url)) });
   await web.prepare();
   const server = createServer(web.getRequestHandler());
@@ -60,7 +59,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     backend("./dist/modules/candidate-joining/routes/admission.routes.js").default,
   );
   const api = createServer(app);
-  const rooms = attachRooms(api);
+  let rooms = attachRooms(api);
   app.locals.rooms = rooms;
   api.listen(0, "127.0.0.1");
   await once(api, "listening");
@@ -73,7 +72,6 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       durationMinutes: 30,
       programmingLanguage: "Python",
     });
-  const own = await create(owner._id);
   const other = await create(new mongoose.Types.ObjectId());
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM_PATH,
@@ -84,7 +82,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   context.setDefaultTimeout(15000);
   let admissions = 0;
   let failPath = "";
-  await context.route("**/*", (route) => {
+  const routeLocal = (route) => {
     const url = new URL(route.request().url());
     if (url.pathname === failPath) {
       return route.fulfill({
@@ -93,12 +91,34 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
         json: { success: false, message: "Temporary error" },
       });
     }
-    if (url.pathname === "/api/invites/join" && route.request().method() === "POST") admissions++;
+    if (
+      url.pathname === "/api/invites/join" &&
+      route.request().method() === "POST" &&
+      route.request().frame().page().context() === context
+    )
+      admissions++;
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/socket.io/")) {
       return route.continue({ url: apiOrigin + url.pathname + url.search });
     }
     return url.origin === origin ? route.continue() : route.abort();
-  });
+  };
+  async function routeTestServer(target) {
+    await target.route("**/*", routeLocal);
+    // HTTP routing doesn't redirect the Socket.IO WebSocket upgrade.
+    await target.addInitScript((api) => {
+      window.WebSocket = class extends WebSocket {
+        constructor(url, protocols) {
+          const dest = new URL(url, location.href);
+          if (dest.pathname.startsWith("/socket.io/")) {
+            dest.protocol = "ws:";
+            dest.host = new URL(api).host;
+          }
+          super(dest.href, protocols);
+        }
+      };
+    }, apiOrigin);
+  }
+  await routeTestServer(context);
   const open = async (url) => {
     const page = await context.newPage();
     await page.goto(url);
@@ -106,7 +126,29 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   };
   const dashboard = async (page) => page.getByRole("heading", { name: "Dashboard" }).waitFor();
   const session = (page) => page.evaluate(() => localStorage.getItem("interview.accessToken"));
-  const first = await open(origin + "/login");
+  const first = await open(origin + "/register");
+  await t.test("register and verify through the real API with local email capture", async (t) => {
+    let code;
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (url !== "https://api.brevo.com/v3/smtp/email") return originalFetch(url, options);
+      const mail = JSON.parse(options.body);
+      assert.equal(mail.to[0].email, email);
+      code = mail.textContent.match(/\b\d{6}\b/)?.[0];
+      return new Response(null, { status: 201 });
+    });
+    await first.locator("input[name=name]").fill("Alex");
+    await first.locator("input[name=email]").fill(email);
+    await first.locator("#password").fill(password);
+    await first.getByRole("button", { name: "Create account", exact: true }).click();
+    await first.waitForURL("**/verify-email");
+    assert.ok(code);
+    await first.locator('input[autocomplete="one-time-code"]').fill(code);
+    await first.getByRole("button", { name: "Verify email", exact: true }).click();
+    await first.waitForURL("**/login");
+  });
+  const owner = await User.findOne({ email, emailVerified: true }).orFail();
+  const own = await create(owner._id);
   await first.locator("input[name=email]").fill(owner.email);
   await first.locator("#password").fill(password);
   await first.getByRole("button", { name: "Sign in", exact: true }).click();
@@ -123,7 +165,8 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     await dialog.getByRole("button", { name: "Copy", exact: true }).click();
     await dialog.getByText(/Link copied|Link selected/).waitFor();
     await dialog.getByText("Open Interview").click();
-    await first.getByText("Implement a search field").waitFor();
+    await first.getByText("The problem statement will appear when the interview starts.").waitFor();
+    assert.equal(await first.getByText("Implement a search field").count(), 0);
     assert.equal(await Interview.countDocuments({ title: "Frontend exercise" }), 1);
     await first.setViewportSize({ width: 375, height: 820 });
     first.once("dialog", (prompt) => prompt.accept());
@@ -183,6 +226,371 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     assert.equal(await details.getByText("Generate replacement link").count(), 0);
     assert.ok((await session(details)) === saved);
     await details.close();
+  });
+  await t.test(
+    "owner starts and ends the interview across separate candidate and owner browsers",
+    async (t) => {
+      const details = await open(origin + "/dashboard");
+      await dashboard(details);
+      await details.getByRole("button", { name: "Create Interview", exact: true }).click();
+      const dialog = details.getByRole("dialog");
+      const title = "Shared queue";
+      const problemStatement = "Implement a queue";
+      await dialog.getByLabel("Interview title").fill(title);
+      await dialog.getByLabel("Problem statement").fill(problemStatement);
+      await dialog.getByLabel("Programming language").selectOption("TypeScript");
+      await dialog.getByRole("button", { name: "Create Interview" }).click();
+      const invitationLink = await dialog.getByLabel("Candidate invitation link").inputValue();
+      await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+      await dialog.getByText(/Link copied|Link selected/).waitFor();
+      await dialog.getByText("Open Interview").click();
+      await details.waitForURL("**/interviews/*");
+      const item = {
+        id: new URL(details.url()).pathname.split("/").pop(),
+        title,
+        problemStatement,
+        invitationLink,
+      };
+      const visitor = await browser.newContext();
+      visitor.setDefaultTimeout(15000);
+      t.after(async () => {
+        await visitor.close();
+        await details.close();
+      });
+      await routeTestServer(visitor);
+      const candidate = await visitor.newPage();
+      const errors = [];
+      let expectingSaveFailure = false;
+      for (const page of [candidate, details]) {
+        page.on("pageerror", (error) => errors.push(error.message.slice(0, 160)));
+        page.on("console", (entry) => {
+          if (
+            expectingSaveFailure &&
+            page === details &&
+            entry.text().includes("503") &&
+            entry.location().url.endsWith("/end")
+          )
+            return;
+          if (
+            entry.type() === "error" ||
+            /could not create web worker|falling back to loading web worker|hydration/i.test(
+              entry.text(),
+            )
+          )
+            errors.push(
+              entry
+                .text()
+                .replace(/https?:\/\/\S+|wss?:\/\/\S+/g, "[url]")
+                .slice(0, 160),
+            );
+        });
+      }
+      t.after(() => assert.deepEqual(errors, []));
+      await candidate.goto(item.invitationLink);
+      await details.getByText("Connected as interviewer.").waitFor();
+      const start = details.getByRole("button", { name: "Start Interview" });
+      assert.ok(await start.isDisabled());
+      await candidate.getByLabel("Display name").fill("Riley");
+      await candidate.getByRole("button", { name: "Join interview" }).click();
+      await candidate.getByText("Waiting for interviewer").waitFor();
+      assert.ok(!(await candidate.locator("main").innerText()).includes(item.problemStatement));
+      assert.equal(await candidate.locator(".monaco-editor").count(), 0);
+      assert.equal(candidate.workers().length, 0);
+      assert.equal(await details.getByText(item.problemStatement, { exact: true }).count(), 0);
+      const problem = candidate.getByText(item.problemStatement, { exact: true });
+      await start.click();
+      await problem.waitFor();
+      await details.getByText(item.problemStatement, { exact: true }).waitFor();
+      const presence = (page, role, status) =>
+        page
+          .getByRole("listitem")
+          .filter({ hasText: role })
+          .getByText(status, { exact: true })
+          .waitFor();
+      for (const page of [details, candidate]) {
+        await page.getByRole("heading", { name: item.title, exact: true }).waitFor();
+        await presence(page, "Candidate", "Connected");
+        await presence(page, "Interviewer", "Connected");
+      }
+      assert.equal(await candidate.getByLabel("Programming language").count(), 0);
+      await t.test("an unadmitted tab cannot open the live workspace", async () => {
+        const denied = await visitor.newPage();
+        try {
+          await denied.addInitScript(
+            ({ id, invalid }) => {
+              sessionStorage.setItem("interview.guest." + id, invalid);
+            },
+            { id: item.id, invalid: randomBytes(32).toString("base64url") },
+          );
+          await denied.goto(candidate.url());
+          await denied.getByRole("heading", { name: "Unable to join" }).waitFor();
+          assert.equal(await denied.locator(".monaco-editor").count(), 0);
+          assert.equal(await denied.getByText(item.problemStatement, { exact: true }).count(), 0);
+        } finally {
+          await denied.close();
+        }
+      });
+      const select = details.getByLabel("Programming language");
+      assert.equal(await candidate.getByRole("button", { name: "End Interview" }).count(), 0);
+      assert.equal(new URL(candidate.url()).pathname, "/room/" + item.id);
+      await t.test(
+        "shared Monaco syncs both directions, remounts and reconnects",
+        async (editorTest) => {
+          const region = candidate.getByRole("region", { name: "Shared code editor" });
+          const editor = region.locator(".monaco-editor");
+          await editor.waitFor();
+          await details.locator(".monaco-editor").waitFor();
+          const source = "const value: number = true;";
+          const starter = backend("./dist/modules/live-collaboration/utils/starter-code.js").starterCode(
+            "TypeScript",
+          );
+          await region.getByText(starter.length + " characters", { exact: true }).waitFor();
+          await details.getByText(starter.length + " characters", { exact: true }).waitFor();
+          await editor.locator(".view-lines").click({ position: { x: 8, y: 8 } });
+          await candidate.keyboard.press("Control+a");
+          await candidate.keyboard.insertText(source);
+          // This counter observes Y.Text, not Monaco's model.
+          const length = region.getByText(source.length + " characters", { exact: true });
+          await length.waitFor();
+          await editor.locator(".squiggly-error").first().waitFor();
+          const workerNames = await Promise.all(
+            candidate.workers().map((worker) => worker.evaluate(() => self.name)),
+          );
+          assert.ok(workerNames.includes("monaco-typescript"), JSON.stringify(workerNames));
+          await details.getByText(source.length + " characters", { exact: true }).waitFor();
+          await details.locator(".view-lines").getByText("value").first().waitFor();
+          await editorTest.test(
+            "owner changes language without replacing code or resetting undo",
+            async () => {
+              const before = await editor.locator(".view-lines").innerText();
+              await select.selectOption("Python");
+              await region.getByText("Python", { exact: true }).waitFor();
+              await editor.locator(".squiggly-error").first().waitFor({ state: "detached" });
+              assert.equal(await editor.locator(".view-lines").innerText(), before);
+              assert.equal(await details.locator(".monaco-editor .view-lines").innerText(), before);
+              await select.selectOption("TypeScript");
+              await editor.locator(".squiggly-error").first().waitFor();
+            },
+          );
+          // The toolbar operates on Y.UndoManager, exercising Y.Text -> Monaco.
+          await region.getByRole("button", { name: "Undo" }).click();
+          await region.getByText(starter.length + " characters", { exact: true }).waitFor();
+          await editor.locator(".view-lines").getByText("value").first().waitFor({ state: "detached" });
+          await region.getByRole("button", { name: "Redo" }).click();
+          await length.waitFor();
+          await editor.locator(".view-lines").getByText("value").first().waitFor();
+          const workers = candidate.workers().length;
+          for (let i = 0; i < 3; i++) {
+            await region.getByRole("button", { name: "Hide editor" }).click();
+            await editor.waitFor({ state: "detached" });
+            await region.getByRole("button", { name: "Show editor" }).click();
+            await editor.waitFor();
+            await length.waitFor();
+            assert.equal(await editor.count(), 1);
+            await editor.locator(".squiggly-error").first().waitFor();
+          }
+          assert.ok(candidate.workers().length <= workers);
+          await editor.locator(".view-lines").click({ position: { x: 8, y: 8 } });
+          await candidate.keyboard.press("End");
+          await candidate.keyboard.type("x");
+          await candidate.keyboard.press("Control+z");
+          await length.waitFor();
+          await candidate.keyboard.press("Control+Shift+z");
+          const size = (page, n) =>
+            page.getByText(source.length + n + " characters", { exact: true }).waitFor();
+          await size(details, 1);
+          const hostEditor = details.locator(".monaco-editor .view-lines");
+          await hostEditor.click({ position: { x: 8, y: 8 } });
+          await details.keyboard.press("End");
+          await details.keyboard.type("y");
+          await size(candidate, 2);
+          await candidate.locator(".view-lines").getByText("xy", { exact: true }).first().waitFor();
+          await Promise.all([candidate.keyboard.type("a"), details.keyboard.type("b")]);
+          await Promise.all([size(details, 4), size(candidate, 4)]);
+          assert.equal(await hostEditor.innerText(), await editor.locator(".view-lines").innerText());
+          const guest = [...rooms.sockets.sockets.values()].find(
+            (s) => s.data.id === item.id && s.data.role === "candidate",
+          );
+          assert.ok(guest);
+          guest.conn.close();
+          await editor.waitFor({ state: "detached" });
+          await presence(details, "Candidate", "Disconnected");
+          await details.keyboard.type("z");
+          await presence(details, "Candidate", "Connected");
+          await size(candidate, 5);
+          assert.equal(await hostEditor.innerText(), await editor.locator(".view-lines").innerText());
+        },
+      );
+      await t.test("extra interviewer tab shares presence and mobile workspace fits", async () => {
+        const tab = await open(details.url());
+        try {
+          await presence(tab, "Candidate", "Connected");
+          await select.selectOption("Go");
+          await candidate.getByText("Go", { exact: true }).waitFor();
+          await tab.waitForFunction(() => document.querySelector("select")?.value === "Go");
+        } finally {
+          await tab.close();
+        }
+        await presence(candidate, "Interviewer", "Connected");
+        for (const page of [candidate, details]) {
+          await page.setViewportSize({ width: 375, height: 800 });
+          await page.getByRole("region", { name: "Shared code editor" }).waitFor();
+          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+          await page.setViewportSize({ width: 1280, height: 820 });
+        }
+      });
+      await candidate.getByText("Server changes saved", { exact: true }).waitFor();
+      await details.getByText("Server changes saved", { exact: true }).waitFor();
+      const persisted = await Interview.findById(item.id)
+        .select("+codeSnapshot +snapshotRevision +snapshotSavedAt")
+        .orFail();
+      assert.equal(persisted.programmingLanguage, "Go");
+      assert.ok(
+        persisted.codeSnapshot.length && persisted.snapshotRevision && persisted.snapshotSavedAt,
+      );
+      await t.test(
+        "both editors recover after a backend restart with a pending language change",
+        async () => {
+          const port = api.address().port;
+          const before = await candidate.locator(".monaco-editor .view-lines").innerText();
+          await select.selectOption("Rust");
+          await candidate.getByText("Rust", { exact: true }).waitFor();
+          await flushDocuments(rooms);
+          await rooms.close();
+          // Replace the API listener and its complete registry, keeping only MongoDB.
+          const restarted = createServer(app);
+          rooms = attachRooms(restarted);
+          app.locals.rooms = rooms;
+          restarted.listen(port, "127.0.0.1");
+          await once(restarted, "listening");
+          for (const page of [candidate, details]) {
+            await page.getByText("Server changes saved", { exact: true }).waitFor();
+            await page.getByText("Editing live", { exact: true }).waitFor();
+            await presence(page, "Candidate", "Connected");
+            await presence(page, "Interviewer", "Connected");
+            assert.equal(await page.locator(".monaco-editor .view-lines").innerText(), before);
+          }
+          assert.equal(await select.inputValue(), "Rust");
+          await candidate.getByText("Rust", { exact: true }).waitFor();
+        },
+      );
+      await Promise.all([candidate.reload(), details.reload()]);
+      await candidate.getByText("Rust", { exact: true }).waitFor();
+      await details.waitForFunction(() => document.querySelector("select")?.value === "Rust");
+      await problem.waitFor();
+      await candidate.locator(".monaco-editor").waitFor();
+      await candidate
+        .getByText("const value: number = true;".length + 5 + " characters", { exact: true })
+        .waitFor();
+      await details.getByText("Connected as interviewer.").waitFor();
+      await t.test(
+        "a failed final save pauses both editors and then permits editing and retry",
+        async (t) => {
+          let release;
+          const gate = new Promise((resolve) => {
+            release = resolve;
+          });
+          const fail = t.mock.method(Interview, "updateOne", async () => {
+            await gate;
+            throw new Error("Injected save interruption");
+          });
+          expectingSaveFailure = true;
+          try {
+            await select.selectOption("Python");
+            await candidate.getByText("Python", { exact: true }).waitFor();
+            details.once("dialog", (dialog) => dialog.accept());
+            await details.getByRole("button", { name: "End Interview" }).click();
+            for (const page of [details, candidate]) {
+              await page.getByText("Saving final code. Editing is paused.").waitFor();
+              assert.ok(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled());
+            }
+          } finally {
+            fail.mock.restore();
+            release();
+          }
+          await details.getByText(/Could not save the final document/).waitFor();
+          expectingSaveFailure = false;
+          for (const page of [details, candidate]) await page.getByText("Editing live").waitFor();
+          await candidate.locator(".monaco-editor .view-lines").click({ position: { x: 8, y: 8 } });
+          await candidate.keyboard.press("Control+a");
+          await candidate.keyboard.insertText("print(42)");
+          await details.getByText("9 characters", { exact: true }).waitFor();
+        },
+      );
+      details.once("dialog", (dialog) => dialog.accept());
+      await details.getByRole("button", { name: "End Interview" }).click();
+      await candidate.getByRole("heading", { name: "Interview ended" }).waitFor();
+      assert.equal(await problem.count(), 0);
+      assert.equal(await candidate.locator(".monaco-editor").count(), 0);
+      await details.getByText("Replay unavailable").waitFor();
+      assert.equal(await details.locator(".monaco-editor").count(), 0);
+      assert.equal(await select.count(), 0);
+      const final = await Interview.findById(item.id).select("+codeSnapshot +snapshotRevision").orFail();
+      assert.equal(final.status, "ended");
+      assert.equal(final.programmingLanguage, "Python");
+      assert.ok(final.snapshotRevision > persisted.snapshotRevision);
+      const Y = backend("yjs");
+      const restored = new Y.Doc();
+      Y.applyUpdate(restored, final.codeSnapshot);
+      assert.equal(restored.getText("code").toString(), "print(42)");
+      restored.destroy();
+      assert.ok((await session(details)) === saved);
+    },
+  );
+  await t.test("lost admission response can be recovered after the owner starts", async (t) => {
+    const item = await create(owner._id);
+    const details = await open(item.invitationLink);
+    const visitor = await browser.newContext();
+    visitor.setDefaultTimeout(15000);
+    t.after(async () => {
+      await visitor.close();
+      await details.close();
+    });
+    await routeTestServer(visitor);
+    const candidate = await visitor.newPage();
+    await candidate.goto(item.invitationLink);
+    await details.getByText("Connected as interviewer.").waitFor();
+    await candidate.route(
+      "**/api/invites/join",
+      async (route) => {
+        const response = await route.fetch({ url: apiOrigin + "/api/invites/join" });
+        assert.equal(response.status(), 201);
+        await route.abort("failed");
+      },
+      { times: 1 },
+    );
+    await candidate.getByLabel("Display name").fill("Casey");
+    await candidate.getByRole("button", { name: "Join interview" }).click();
+    await candidate.getByText(/Connection interrupted/).waitFor();
+    await details.getByRole("button", { name: "Start Interview" }).click();
+    await details.getByRole("button", { name: "End Interview" }).waitFor();
+    const before = await Interview.findById(item.id).select("+guestHash").lean();
+    await candidate.reload();
+    await candidate.getByText(item.problemStatement, { exact: true }).waitFor();
+    await t.test("Python uses the local editor worker for word suggestions", async () => {
+      const editor = candidate.locator(".monaco-editor");
+      await editor.locator(".view-lines").click({ position: { x: 8, y: 8 } });
+      await candidate.keyboard.press("Control+a");
+      await candidate.keyboard.type("interviewValue = 1");
+      await candidate.keyboard.press("Enter");
+      await candidate.keyboard.type("interviewV");
+      await candidate.keyboard.press("Control+Space");
+      await editor
+        .locator(".suggest-widget .monaco-list-row")
+        .filter({ hasText: "interviewValue" })
+        .first()
+        .waitFor();
+      const names = await Promise.all(
+        candidate.workers().map((worker) => worker.evaluate(() => self.name)),
+      );
+      assert.ok(names.includes("monaco-editor"), JSON.stringify(names));
+    });
+    assert.equal(new URL(candidate.url()).pathname, "/room/" + item.id);
+    const after = await Interview.findById(item.id).select("+guestHash").lean();
+    assert.ok(before.guestHash === after.guestHash);
+    assert.deepEqual(before.guestExpiresAt, after.guestExpiresAt);
+    assert.deepEqual(before.consumedAt, after.consumedAt);
+    assert.equal(after.candidateName, "Casey");
   });
   await first.close();
   const restored = await open(origin + "/dashboard");

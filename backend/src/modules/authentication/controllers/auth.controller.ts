@@ -240,8 +240,8 @@ export const verifyOtp = async (req: Request, res: Response): Promise<void> => {
       message: "Email verified successfully.",
       data: { emailVerified: true },
     });
-  }catch (error) {
-    console.error("OTP verification error:", error);
+  } catch {
+    console.error("OTP verification failed unexpectedly.");
 
     res.status(500).json({
       success: false,

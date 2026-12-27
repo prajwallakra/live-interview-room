@@ -60,5 +60,7 @@ export const interviewApi = {
   }) => request<CreatedInterview>("", { method: "POST", body: JSON.stringify(data) }),
   regenerate: (id: string) =>
     request<CreatedInterview>(`/${encodeURIComponent(id)}/regenerate-invitation`, { method: "POST" }),
+  start: (id: string) => request<Interview>(`/${encodeURIComponent(id)}/start`, { method: "PATCH" }),
+  end: (id: string) => request<Interview>(`/${encodeURIComponent(id)}/end`, { method: "PATCH" }),
   cancel: (id: string) => request<Interview>(`/${encodeURIComponent(id)}/cancel`, { method: "PATCH" }),
 };

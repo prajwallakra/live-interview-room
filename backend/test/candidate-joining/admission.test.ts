@@ -1,3 +1,11 @@
+import {
+  openDocument,
+  closeDocument,
+} from "../../src/modules/live-collaboration/sockets/document.socket.js";
+import { saveDocument } from "../../src/modules/live-collaboration/services/snapshots.js";
+import * as Y from "yjs";
+import { LiveDocument } from "../../src/modules/live-collaboration/services/document.js";
+import { starterCode } from "../../src/modules/live-collaboration/utils/starter-code.js";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
@@ -411,6 +419,434 @@ test(
         host.disconnect();
       },
     );
+
+    const transition = (id: string, action: "start" | "end", bearer = sign(owner)) =>
+      fetch(url + "/api/interviews/" + id + "/" + action, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          ...(bearer ? { Authorization: "Bearer " + bearer } : {}),
+        },
+        body: JSON.stringify({ role: "interviewer", interviewerId: owner }),
+      });
+    await t.test(
+      "lifecycle requires owner and valid admission, rejects expired and cancelled starts",
+      async () => {
+        const item = await create();
+        for (const action of ["start", "end"] as const) {
+          assert.equal((await transition(item.id, action, "")).status, 401);
+          assert.equal(
+            (await transition(item.id, action, sign(String(new Types.ObjectId())))).status,
+            404,
+          );
+          assert.equal((await transition(item.id, action)).status, 409);
+          assert.equal((await transition("bad", action)).status, 404);
+        }
+        const guestToken = credential();
+        await submit(item.invitationLink, { displayName: "Sam", guestToken });
+        assert.equal((await transition(item.id, "start", guestToken)).status, 401);
+        await Interview.updateOne({ _id: item.id }, { guestExpiresAt: new Date(0) });
+        assert.equal((await transition(item.id, "start")).status, 409);
+        assert.equal((await Interview.findById(item.id))?.startedAt, undefined);
+        await cancel(item.id);
+        assert.equal((await transition(item.id, "start")).status, 409);
+      },
+    );
+    await t.test(
+      "atomic lifecycle, live-only problem, reconnect, immutable recovery and final revocation",
+      async () => {
+        const item = await create();
+        const interviewId = item.id;
+        const guestToken = credential();
+        const guest = { interviewId, guestToken };
+        const host = { interviewId, accessToken: sign(owner) };
+        await submit(item.invitationLink, { guestToken, displayName: "Robin" });
+        const read = () => Interview.findById(interviewId).select("+guestHash").lean().orFail();
+        const before = await read();
+        let snapshot: unknown;
+        const candidate = await connect(guest, (data) => {
+          snapshot = data;
+        });
+        const interviewer = await connect(host);
+        assert.ok(!JSON.stringify(snapshot).includes("problemStatement"));
+        const startEvent = new Promise<unknown>((resolve) =>
+          candidate.once("interview:started", resolve),
+        );
+        const race = async (action: "start" | "end") => {
+          const replies = await Promise.all([
+            transition(interviewId, action),
+            transition(interviewId, action),
+          ]);
+          assert.deepEqual(replies.map((r) => r.status).sort(), [200, 409]);
+          const { data } = await replies.find((r) => r.ok)!.json();
+          assert.ok(!("guestHash" in data || "invitationTokenHash" in data));
+          return data;
+        };
+        const started = await race("start");
+        assert.equal(started.status, "LIVE");
+        assert.ok(started.startedAt);
+        const live = {
+          interviewId,
+          role: "candidate",
+          status: "LIVE",
+          connectionState: "connected",
+          title: item.title,
+          candidateName: "Robin",
+          durationMinutes: 45,
+          programmingLanguage: "JavaScript",
+          startedAt: started.startedAt,
+          problemStatement: "Implement a queue",
+        };
+        assert.deepEqual(await startEvent, live);
+        assert.equal((await cancel(interviewId)).status, 409);
+        assert.equal((await join(item.invitationLink)).status, 410);
+        await assert.rejects(connect({ interviewId, guestToken: credential() }), /denied/);
+        await assert.rejects(
+          connect({ interviewId, accessToken: sign(String(new Types.ObjectId())) }),
+          /denied/,
+        );
+        const second = await connect(guest, (data) => {
+          snapshot = data;
+        });
+        assert.deepEqual(snapshot, live);
+        const otherHost = await connect(host, (data) => {
+          snapshot = data;
+        });
+        assert.deepEqual(snapshot, { ...live, role: "interviewer" });
+        const recover = (key = guestToken) =>
+          submit(item.invitationLink, { recover: true, guestToken: key });
+        assert.equal((await recover(credential())).status, 410);
+        const beforeRecovery = await read();
+        const results = await Promise.all([
+          recover(),
+          recover(),
+          submit(item.invitationLink, { guestToken, displayName: "Changed" }),
+        ]);
+        for (const r of results) {
+          assert.equal(r.status, 200);
+          assert.deepEqual((await r.json()).data, {
+            interviewId,
+            expiresAt: before.guestExpiresAt?.toISOString(),
+          });
+        }
+        assert.deepEqual(await read(), beforeRecovery);
+        assert.ok(before.guestHash === beforeRecovery.guestHash);
+        assert.deepEqual(before.guestExpiresAt, beforeRecovery.guestExpiresAt);
+        const endedEvent = new Promise<unknown>((resolve) => candidate.once("interview:ended", resolve));
+        const closed = Promise.all([candidate, interviewer, second, otherHost].map(disconnectedFrom));
+        const ended = await race("end");
+        assert.equal(ended.status, "ENDED");
+        assert.ok(ended.endedAt);
+        assert.equal(ended.startedAt, started.startedAt);
+        assert.deepEqual(await endedEvent, { interviewId, status: "ENDED", endedAt: ended.endedAt });
+        await closed;
+        assert.equal((await read()).guestHash, undefined);
+        assert.equal((await recover()).status, 410);
+        assert.equal((await transition(interviewId, "start")).status, 409);
+        await assert.rejects(connect(guest), /denied/);
+        await assert.rejects(connect(host), /denied/);
+      },
+    );
+
+    await t.test(
+      "only live owners set language and presence counts verified roles across tabs",
+      async () => {
+        const item = await create();
+        const guestToken = credential();
+        const hostAuth = { interviewId: item.id, accessToken: sign(owner) };
+        const guestAuth = { interviewId: item.id, guestToken };
+        const host = await connect(hostAuth);
+        const change = (client: Socket, payload: object) =>
+          client.timeout(2000).emitWithAck("workspace:language", payload);
+        const next = (client: Socket) =>
+          new Promise<unknown>((resolve) => client.once("workspace:state", resolve));
+        const both = { interviewer: true, candidate: true, language: "JavaScript" };
+        assert.equal((await change(host, { language: "Go" })).error, "forbidden");
+        assert.equal(
+          (await submit(item.invitationLink, { guestToken, displayName: "Alex" })).status,
+          201,
+        );
+        const guest = await connect(guestAuth);
+        const started = next(host);
+        await transition(item.id, "start");
+        assert.deepEqual(await started, both);
+        assert.equal((await change(guest, { language: "Python" })).error, "forbidden");
+        for (const payload of [
+          { language: "invalid" },
+          { language: "Go", role: "interviewer" },
+          { language: "Go", interviewId: item.id },
+          { language: 1 },
+        ])
+          assert.equal((await change(host, payload)).error, "invalid_language");
+        const changed = next(guest);
+        assert.equal((await change(host, { language: "Python" })).ok, true);
+        const python = { ...both, language: "Python" };
+        assert.deepEqual(await changed, python);
+        const joined = next(host);
+        let snapshot: unknown;
+        const tab = await connect(guestAuth, (data) => {
+          snapshot = data;
+        });
+        assert.equal((snapshot as { programmingLanguage: string }).programmingLanguage, "Python");
+        assert.deepEqual(await joined, python);
+        const stillHere = next(host);
+        guest.disconnect();
+        assert.deepEqual(await stillHere, python);
+        const offline = next(host);
+        tab.disconnect();
+        assert.deepEqual(await offline, { ...python, candidate: false });
+        const back = next(host);
+        const reconnected = await connect(guestAuth);
+        assert.deepEqual(await back, python);
+        const gone = next(reconnected);
+        host.disconnect();
+        assert.deepEqual(await gone, { ...python, interviewer: false });
+        await transition(item.id, "end");
+        await assert.rejects(connect(hostAuth), /denied/);
+      },
+    );
+
+    await t.test(
+      "live documents isolate rooms, validate writes and resync without reseeding",
+      async (t) => {
+        const destroy = t.mock.method(LiveDocument.prototype, "destroy");
+        const item = await create();
+        const guestToken = credential();
+        const hostAuth = { interviewId: item.id, accessToken: sign(owner) };
+        const guestAuth = { interviewId: item.id, guestToken };
+        const host = await connect(hostAuth);
+        const ask = (client: Socket, event: string, payload: object) =>
+          client.timeout(3000).emitWithAck(event, payload);
+        const sync = async (client: Socket, doc: Y.Doc) => {
+          const reply = await ask(client, "doc:sync", { stateVector: Y.encodeStateVector(doc) });
+          assert.equal(reply.ok, true);
+          Y.applyUpdate(doc, reply.update);
+          return doc.getText("code");
+        };
+        const send = (client: Socket, update: Uint8Array) => ask(client, "doc:update", { update });
+        const empty = { stateVector: new Uint8Array([0]) };
+        assert.equal((await ask(host, "doc:sync", empty)).error, "forbidden");
+        assert.equal(
+          (await submit(item.invitationLink, { guestToken, displayName: "Lee" })).status,
+          201,
+        );
+        assert.equal((await transition(item.id, "start")).status, 200);
+        await assert.rejects(connect({ ...guestAuth, guestToken: credential() }), /denied/);
+        await assert.rejects(
+          connect({ ...hostAuth, accessToken: sign(String(new Types.ObjectId())) }),
+          /denied/,
+        );
+        const guest = await connect(guestAuth);
+        assert.equal((await send(guest, new Uint8Array([0, 0]))).error, "forbidden");
+        const a = new Y.Doc(),
+          b = new Y.Doc();
+        const left = await sync(host, a);
+        const right = await sync(guest, b);
+        const initial = starterCode("JavaScript");
+        assert.equal(left.toString(), initial);
+        assert.equal(right.toString(), initial);
+        const other = await create();
+        await submit(other.invitationLink, { guestToken: credential(), displayName: "Sam" });
+        await transition(other.id, "start");
+        const outsider = await connect({ ...hostAuth, interviewId: other.id });
+        const isolated = new Y.Doc();
+        await sync(outsider, isolated);
+        let leaked = false;
+        outsider.on("doc:update", () => {
+          leaked = true;
+        });
+        assert.equal(
+          (await ask(guest, "doc:sync", { ...empty, interviewId: other.id })).error,
+          "invalid_payload",
+        );
+        assert.equal((await ask(guest, "doc:sync", { stateVector: new Uint8Array([255]) })).ok, false);
+        assert.equal((await send(guest, new Uint8Array(65537))).error, "too_large");
+        const foreign = new Y.Doc();
+        foreign.getText("notes").insert(0, "unrelated");
+        for (const update of [new Uint8Array([1, 2]), Y.encodeStateAsUpdate(foreign)])
+          assert.equal((await send(guest, update)).ok, false);
+        const vector = Y.encodeStateVector(a);
+        left.insert(0, "A");
+        right.insert(0, "B");
+        const fromA = Y.encodeStateAsUpdate(a, vector);
+        const fromB = Y.encodeStateAsUpdate(b, vector);
+        const nextUpdate = (client: Socket) =>
+          new Promise<{ update: Uint8Array }>((resolve) => client.once("doc:update", resolve));
+        const seenByHost = nextUpdate(host);
+        const seenByGuest = nextUpdate(guest);
+        let received = 0;
+        guest.on("doc:update", () => received++);
+        const replies = await Promise.all([send(host, fromA), send(guest, fromB)]);
+        assert.ok(replies.every((r) => r.ok));
+        Y.applyUpdate(a, (await seenByHost).update);
+        Y.applyUpdate(b, (await seenByGuest).update);
+        assert.equal(left.toString(), right.toString());
+        assert.match(left.toString(), /^(AB|BA)function/);
+        assert.equal((await send(host, fromA)).ok, true);
+        await sync(guest, b);
+        assert.equal(received, 1);
+        assert.equal((await sync(outsider, isolated)).toString(), initial);
+        assert.equal(leaked, false);
+        guest.disconnect();
+        const before = Y.encodeStateVector(a);
+        left.delete(0, left.length);
+        assert.equal((await send(host, Y.encodeStateAsUpdate(a, before))).ok, true);
+        host.disconnect();
+        const again = await connect(guestAuth);
+        const ownerAgain = await connect(hostAuth);
+        assert.equal((await sync(again, b)).length, 0);
+        const fresh = new Y.Doc();
+        assert.equal((await sync(ownerAgain, fresh)).length, 0);
+        const burst = await Promise.all(Array.from({ length: 18 }, () => ask(again, "doc:sync", empty)));
+        assert.ok(burst.some((r) => r.error === "rate_limited"));
+        const ended = [again, ownerAgain].map(
+          (client) =>
+            new Promise<{ interviewId: string }>((resolve) => client.once("interview:ended", resolve)),
+        );
+        assert.equal((await transition(item.id, "end")).status, 200);
+        for (const event of await Promise.all(ended)) assert.equal(event.interviewId, item.id);
+        await assert.rejects(connect(guestAuth), /denied/);
+        assert.equal(destroy.mock.callCount(), 1);
+        await transition(other.id, "end");
+        assert.equal(destroy.mock.callCount(), 2);
+        for (const doc of [a, b, fresh, foreign, isolated]) doc.destroy();
+      },
+    );
+    await t.test(
+      "fresh registry restores binary code and language once, including intentional emptiness",
+      async () => {
+        const item = await create();
+        const guestToken = credential();
+        const auth = { interviewId: item.id, accessToken: sign(owner) };
+        await submit(item.invitationLink, { guestToken, displayName: "Alex" });
+        await transition(item.id, "start");
+        const host = await connect(auth);
+        const sync = async (socket: Socket) => {
+          const doc = new Y.Doc();
+          const { update } = await socket
+            .timeout(2000)
+            .emitWithAck("doc:sync", { stateVector: Y.encodeStateVector(doc) });
+          Y.applyUpdate(doc, update);
+          return doc;
+        };
+        const change = async (socket: Socket, doc: Y.Doc, code: string) => {
+          const vector = Y.encodeStateVector(doc);
+          const text = doc.getText("code");
+          text.delete(0, text.length);
+          if (code) text.insert(0, code);
+          const result = await socket
+            .timeout(2000)
+            .emitWithAck("doc:update", { update: Y.encodeStateAsUpdate(doc, vector) });
+          assert.equal(result.ok, true);
+        };
+        const client = await sync(host);
+        await change(host, client, "print(42)");
+        assert.ok(
+          (await host.timeout(2000).emitWithAck("workspace:language", { language: "Python" })).ok,
+        );
+        const current = await openDocument(rooms, item.id);
+        const revision = await current.writer.flush();
+        const stale = {
+          snapshotRevision: revision,
+          codeSnapshot: current.document.snapshot(),
+          programmingLanguage: "Python",
+        };
+        await saveDocument(item.id, stale); // lost acknowledgement, same bytes and revision
+        host.disconnect();
+        closeDocument(rooms, item.id);
+        const loaded = await Promise.all(Array.from({ length: 8 }, () => openDocument(rooms, item.id)));
+        assert.equal(new Set(loaded).size, 1);
+        assert.notEqual(loaded[0], current);
+        assert.equal(loaded[0]?.language, "Python");
+        assert.equal(loaded[0]?.writer.state, "saved");
+        const guest = await connect({ interviewId: item.id, guestToken });
+        const recovered = await sync(guest);
+        assert.equal(recovered.getText("code").toString(), "print(42)");
+        assert.deepEqual(Y.encodeStateVector(recovered), Y.encodeStateVector(client));
+        await change(guest, recovered, "");
+        guest.disconnect();
+        const next = await loaded[0]!.writer.flush();
+        assert.ok(next > revision);
+        await assert.rejects(saveDocument(item.id, stale), /conflict/);
+        closeDocument(rooms, item.id);
+        const freshHost = await connect(auth);
+        const empty = await sync(freshHost);
+        assert.equal(empty.getText("code").length, 0);
+        const normal = await Interview.findById(item.id).lean().orFail();
+        const ended = await (await transition(item.id, "end")).json();
+        for (const record of [normal, ended.data]) {
+          for (const key of ["codeSnapshot", "snapshotRevision", "snapshotSavedAt"])
+            assert.ok(!(key in record));
+          assert.equal(record.programmingLanguage, "Python");
+        }
+        const stored = await Interview.findById(item.id)
+          .select("+codeSnapshot +snapshotRevision +snapshotSavedAt")
+          .orFail();
+        assert.ok(Buffer.isBuffer(stored.codeSnapshot));
+        assert.equal(stored.snapshotRevision, next);
+        assert.ok(stored.snapshotSavedAt instanceof Date);
+        for (const doc of [client, recovered, empty]) doc.destroy();
+      },
+    );
+
+    await t.test(
+      "end freezes edits, retains a failed final save and destroys only after successful retry",
+      async (t) => {
+        const item = await create();
+        await submit(item.invitationLink, { guestToken: credential(), displayName: "Sam" });
+        await transition(item.id, "start");
+        const host = await connect({ interviewId: item.id, accessToken: sign(owner) });
+        const session = await openDocument(rooms, item.id);
+        await session.writer.flush();
+        const language = (language: string) =>
+          host.timeout(2000).emitWithAck("workspace:language", { language });
+        assert.ok((await language("Rust")).ok);
+        const destroyed = t.mock.method(session.document, "destroy");
+        let signal!: () => void, resume!: () => void;
+        const saving = new Promise<void>((resolve) => {
+          signal = resolve;
+        });
+        const paused = new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+        const failing = t.mock.method(Interview, "updateOne", async () => {
+          signal();
+          await paused;
+          throw new Error("Temporary database failure");
+        });
+        const request = transition(item.id, "end");
+        await saving;
+        assert.equal((await language("Go")).ok, false);
+        assert.equal(destroyed.mock.callCount(), 0);
+        resume();
+        assert.equal((await request).status, 503);
+        failing.mock.restore();
+        assert.equal(destroyed.mock.callCount(), 0);
+        assert.equal(session.writer.state, "retrying");
+        assert.equal((await Interview.findById(item.id).orFail()).status, "live");
+        assert.ok((await language("Swift")).ok);
+        const ended = await transition(item.id.toUpperCase(), "end");
+        assert.equal(ended.status, 200);
+        assert.equal(destroyed.mock.callCount(), 1);
+        assert.equal((await Interview.findById(item.id).orFail()).programmingLanguage, "Swift");
+      },
+    );
+
+    await t.test("corrupt or oversized BSON never falls back to starter code", async () => {
+      const item = await create();
+      await Interview.updateOne(
+        { _id: item.id },
+        { $set: { status: "live", snapshotRevision: 9, snapshotSavedAt: new Date() } },
+      );
+      for (const codeSnapshot of [Buffer.from([1, 2, 3]), Buffer.alloc(512 * 1024 + 1)]) {
+        await Interview.updateOne({ _id: item.id }, { $set: { codeSnapshot } });
+        await assert.rejects(openDocument(rooms, item.id));
+        assert.equal((await transition(item.id, "end")).status, 503);
+        const row = await Interview.findById(item.id).select("+snapshotRevision").orFail();
+        assert.equal(row.snapshotRevision, 9);
+        assert.equal(row.status, "live");
+      }
+    });
 
     const interview = await create();
     const interviewId = interview.id;
