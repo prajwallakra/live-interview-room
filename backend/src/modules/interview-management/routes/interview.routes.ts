@@ -1,5 +1,6 @@
 import { Router } from "express";
 
+import privateNotes from "../../private-notes/routes/private-note.routes.js";
 import { requireAuth } from "../../../shared/middleware/auth.middleware.js";
 import {
   cancel,
@@ -14,7 +15,12 @@ import {
 
 const router = Router();
 
+router.use("/:id/notes", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 router.use(requireAuth);
+router.use("/:id/notes", privateNotes);
 router.post("/", create);
 router.get("/", list);
 router.get("/:id", detail);

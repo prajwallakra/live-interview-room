@@ -1,25 +1,18 @@
-# Two-day implementation and deployment plan
+# Implementation and deployment plan
 
-## Status and deadline call
+## Current status
 
-The repository currently has a backend auth foundation and starter-only frontend. No interview journey exists. Completing all seven polished features, integration tests, and deployment in two days is high risk. Optimize for one complete demonstrated journey: verified interviewer creates an interview, sends/gets an invite link, candidate joins without an account, both enter a room and see synchronized code, and interviewer can finish the session. Timer, notes, replay, and broad polish are thin MVP slices after this journey works.
+| Feature | Status | Verified scope |
+| --- | --- | --- |
+| 1. Authentication | Complete | Registration, email verification, login and authenticated access |
+| 2. Interview management | Complete | Owner dashboard, invitations and lifecycle |
+| 3. Candidate joining | Complete | Single-use admission, scoped recovery and room authorization |
+| 4. Live collaboration | Complete | Monaco, Yjs, Socket.IO, language changes and MongoDB recovery |
+| 5. Interview timer | Complete | Server deadline, synchronized countdown and automatic finalization |
+| 6. [Timestamped private notes](features/private-notes/feature.md) | Complete locally through timeline Milestone 6 | Owner-only GET, POST, PUT and DELETE, server capture, legacy conversion, independent autosave, idempotent retries and cross-tab recovery |
+| 7. Session replay | Planned | Requires ordered edit history and an owner-only review interface |
 
-The current auth work is local and uncommitted. First preserve it with a reviewed commit before feature work; do not reset or rewrite history.
-
-## Recommended order and feature matrix
-
-| Order / timebox | Feature and dependencies | Backend tasks / API or events | Frontend tasks | Data and tests | Deployment and acceptance |
-|---|---|---|---|---|---|
-| 0 / 1–2 h | Auth vertical slice; currently implemented in backend. Blocks all interviewer UI. | Keep current register/login/OTP/me routes. Replace SMTP adapter with an HTTPS transactional email API for Render Free. Add route integration tests for register, verify, login, and `/me`. | Build register, verify-email, login, and signed-in shell pages; store access token safely for the MVP and attach it to API calls. Avoid putting tokens in URLs. | Existing User/Otp only. Test API status and safe responses; one browser smoke journey. | Commit auth baseline, deploy backend and frontend, set env, verify register → verify → login → `/me`. This is the starting platform, not feature-complete product functionality. |
-| 1 / 2–3 h | Interview management; requires auth. | Add Interview model, owner-scoped CRUD/status services and REST: `POST/GET /api/interviews`, `GET/PATCH /api/interviews/:id`, `POST /api/interviews/:id/invite`. | Dashboard list, create form, interview detail, copy invite link. | Interview collection; test owner isolation, validation, duplicate/unknown IDs, status changes. | Deploy after local owner/create/list/invite integration tests; verify a newly created interview persists on the deployed Atlas DB. |
-| 2 / 1–2 h | Candidate joining; requires interview invite. | `POST /api/invites/:token/join`; validate hashed invite and expiry, set/validate display name, issue scoped short-lived guest credential; optionally expose waiting status. | Invite landing page, name form, invalid/expired states, waiting room. | Invite hash and expiry on Interview; test valid, expired, revoked, repeated join, and no candidate account creation. | Deploy with management slice; open copied link in private browser, join without login, confirm correct waiting room. |
-| 3 / 3–4 h | Live collaboration; requires join/auth model and deployed Socket.IO backend. | Attach Socket.IO to current HTTP server. Events: `room:join`, `room:joined`, `presence:update`, `doc:sync`, `doc:update`, `room:error`. Validate role/credential and room membership. Add size/rate limits. | Room page, participant/presence panel, editor integration. Use Monaco and Yjs/y-monaco only if dependencies install/build cleanly; otherwise ship synchronized plain-text editor as explicit MVP fallback. | Minimal session snapshot/state on Interview or separate session record. Test two clients, unauthorized room join, disconnect/rejoin, and server persistence/recovery. | Deploy backend first, then frontend; test two separate browsers against deployed URL. Acceptance: edits appear both ways and outsiders cannot join. |
-| 4 / 45–60 min | Interview timer; depends on active room. | Server-owned `timer:start`, `timer:pause`, `timer:resume`, `timer:sync`, `timer:stop`; persist deadline and pause remainder. | Timer controls for interviewer and read-only timer for candidate. | Timer fields on Interview; test transitions, reconnect sync, owner-only controls. | Deploy with collaboration, verify refresh/reconnect does not reset timer. If time is short, ship start/stop only with clear UI. |
-| 5 / 45–60 min | Private notes; depends on owner-scoped interview. | `GET/PATCH /api/interviews/:id/notes`, always owner-only. Never broadcast notes. | Interviewer-only notes panel, save indicator. | `privateNotes` on Interview; test candidate denial and persistence after reload. | Deploy and verify note persistence plus denial with candidate credential. |
-| 6 / 1–2 h | Session replay; depends on collaboration. | Persist sanitized ordered `editor:operation` records and periodic snapshots. `GET /api/interviews/:id/replay`; expose controlled replay data only to interviewer. | Interviewer replay view with play/pause/scrub; candidate does not see notes. | Bounded `InterviewEvent` collection/index by interview+sequence; tests ordering, replay reconstruction, limits, ownership. | Deploy and test replay after session end. Set TTL/retention or event cap to fit Atlas Free storage. |
-| Final / 2–3 h reserved | End-to-end hardening and deployment. | Fix integration failures, health check, production CORS and config validation, no secrets in logs. | Responsive/error/loading states; smoke route. | Run all suites and explicit two-browser deployed checks. | Commit/push each complete slice; verify Vercel URL → Render API → Atlas/email. Do not start another slice with a broken deployed one. |
-
-Timeboxes are estimates, not promises. If the collaboration slice slips, cut replay depth and visual polish before cutting invitation security, ownership checks, or the deployed end-to-end journey.
+Feature 6 passed local regression with 127 backend, 27 frontend unit and 27 Chromium tests. Production verification remains pending. After approval, confirm [`private_notes.interviewId_1` is UNIQUE and READY](features/private-notes/architecture.md#production-index-gate). Release the matching client and API together because the old whole-document writes are retired. Complete the [production smoke test](features/private-notes/feature.md#production-smoke-test-after-approval) before recording deployment as verified.
 
 ## Incremental workflow for every slice
 

@@ -13,12 +13,13 @@ export class InterviewApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfter?: string | null,
   ) {
     super(message);
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getAccessToken();
   const response = await fetch(`${apiUrl}/api/interviews${path}`, {
     cache: "no-store",
@@ -41,6 +42,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new InterviewApiError(
       result?.message || "Could not reach the interview service.",
       response.status,
+      response.headers.get("Retry-After"),
     );
   }
   return result.data;

@@ -300,9 +300,33 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       const candidate = await visitor.newPage();
       const errors = [];
       let expectingSaveFailure = false;
+      const notePath = "/api/interviews/" + item.id + "/notes";
+      const candidateRequests = [];
+      const ownerWrites = [];
+      visitor.on("request", (request) => {
+        if (new URL(request.url()).pathname.includes("/notes")) candidateRequests.push(request.method());
+      });
+      details.on("request", (request) => {
+        if (new URL(request.url()).pathname.startsWith(notePath) && ["POST", "PUT", "DELETE"].includes(request.method()))
+          ownerWrites.push(request.method());
+      });
+      const notes = (page) => page.getByRole("region", { name: "Private notes" });
+      const field = (page) => notes(page).getByRole("textbox").first();
+      const button = (page, name) => notes(page).getByRole("button", { name, exact: true });
+      const entries = page => notes(page).getByRole("listitem");
+      let entryPath;
+      const savedNotes = (page) => notes(page).getByText("Saved", { exact: true }).waitFor();
+      const sentinel = randomBytes(10).toString("hex");
+      const marker = "Owner only\n<em>" + sentinel + "</em>";
       for (const page of [candidate, details]) {
         page.on("pageerror", (error) => errors.push(error.message.slice(0, 160)));
         page.on("console", (entry) => {
+          if (entry.text().includes(sentinel)) {
+            errors.push("Private text appeared in a browser log");
+            return;
+          }
+          if (page === details && /412|503/.test(entry.text()) && entry.location().url.includes(notePath))
+            return;
           if (
             expectingSaveFailure &&
             page === details &&
@@ -336,6 +360,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       assert.equal(await candidate.locator(".monaco-editor").count(), 0);
       assert.equal(candidate.workers().length, 0);
       assert.equal(await details.getByText(item.problemStatement, { exact: true }).count(), 0);
+      assert.equal(await notes(details).count(), 0);
       const problem = candidate.getByText(item.problemStatement, { exact: true });
       await start.click();
       await problem.waitFor();
@@ -352,6 +377,101 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
         await presence(page, "Interviewer", "Connected");
       }
       assert.equal(await candidate.getByLabel("Programming language").count(), 0);
+      await t.test("owner notes follow the problem beside the editor and stack on mobile", async () => {
+        const original = details.viewportSize();
+        try {
+          for (const width of [1280, 375]) {
+            await details.setViewportSize({ width, height: 820 });
+            const problem = await details.getByRole("heading", { name: "Problem statement" })
+              .locator("..").boundingBox();
+            const panel = await notes(details).boundingBox();
+            const editor = await details.getByRole("region", { name: "Shared code editor" }).boundingBox();
+            assert.equal(panel.x, problem.x);
+            assert.equal(panel.width, problem.width);
+            const gap = panel.y - problem.y - problem.height;
+            assert.ok(gap > 0 && gap <= 20, `Unexpected notes gap: ${gap}px`);
+            if (width === 1280) {
+              assert.ok(editor.x >= panel.x + panel.width && editor.y < problem.y);
+            } else {
+              assert.equal(editor.x, panel.x);
+              assert.ok(editor.y >= panel.y + panel.height);
+            }
+          }
+        } finally {
+          await details.setViewportSize(original);
+        }
+      });
+      await t.test("live creation respects Retry-After and reuses its UUID", async () => {
+        const attempts = [];
+        await details.route("**/notes", async route => {
+          if (route.request().method() !== "POST") return route.fallback();
+          const body = route.request().postDataJSON();
+          assert.deepEqual(Object.keys(body).sort(), ["content", "requestId"]);
+          attempts.push(body.requestId);
+          if (attempts.length > 1) return route.fallback();
+          await route.fulfill({
+            status: 503,
+            headers: { "Access-Control-Allow-Origin": origin, "Access-Control-Expose-Headers": "Retry-After", "Retry-After": "1" },
+            json: { success: false, message: "Clock unavailable" },
+          });
+        });
+        await field(details).fill("clock retry");
+        await button(details, "Add note").click();
+        await notes(details).getByText(/Retry in 1 second/).waitFor();
+        assert.ok(await button(details, "Add note").isDisabled());
+        assert.equal(await field(details).inputValue(), "clock retry");
+        await button(details, "Add note").click();
+        await entries(details).getByText("clock retry").waitFor();
+        assert.equal(attempts.length, 2);
+        assert.equal(attempts[0], attempts[1]);
+        await details.unroute("**/notes");
+        await button(details, "Delete").click();
+        await details.getByRole("button", { name: "Delete permanently" }).click();
+        await notes(details).getByText("No notes yet").waitFor();
+        ownerWrites.length = 0;
+      });
+      await t.test("owner notes debounce edits, serialize slow saves and stay private", async () => {
+        await notes(details).getByText("No notes yet").waitFor();
+        assert.equal(await notes(candidate).count(), 0);
+        assert.equal(await field(details).getAttribute("maxlength"), "10000");
+        await field(details).fill("a".repeat(10001));
+        await notes(details).getByText("10,000 / 10,000 characters").waitFor();
+        await field(details).fill("initial");
+        const created = details.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith(notePath));
+        await button(details, "Add note").click();
+        const result = await (await created).json();
+        entryPath = notePath + "/" + result.data.entries[0].id;
+        await entries(details).getByText(/^\d+:\d{2} remaining$/).waitFor();
+        await button(details, "Edit").click();
+        const gate = Promise.withResolvers();
+        await details.route("**/notes/*", async (route) => {
+          if (route.request().method() === "PUT") await gate.promise;
+          await route.fallback();
+        });
+        try {
+          await field(details).fill("first draft");
+          await notes(details).getByText("Unsaved changes").waitFor();
+          await details.waitForTimeout(350);
+          assert.deepEqual(ownerWrites, ["POST"]);
+          await notes(details).getByText("Saving…").waitFor();
+          await field(details).fill("intermediate");
+          await field(details).fill(marker);
+          await details.waitForTimeout(950);
+          assert.deepEqual(ownerWrites, ["POST", "PUT"]);
+        } finally {
+          gate.resolve();
+        }
+        await savedNotes(details);
+        await details.unroute("**/notes/*");
+        assert.equal(await field(details).inputValue(), marker);
+        assert.deepEqual(ownerWrites, ["POST", "PUT", "PUT"]);
+        assert.equal(await notes(details).locator("em").count(), 0);
+        assert.ok(!(await candidate.locator("body").innerText()).includes(sentinel));
+        for (const page of [details, candidate]) {
+          assert.equal(await page.evaluate(value => [localStorage, sessionStorage].some(storage =>
+            JSON.stringify(storage).includes(value)), sentinel), false);
+        }
+      });
       await t.test("an unadmitted tab cannot open the live workspace", async () => {
         const denied = await visitor.newPage();
         try {
@@ -620,6 +740,9 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
         .getByText("const value: number = true;".length + 5 + " characters", { exact: true })
         .waitFor();
       await details.getByText("Connected as interviewer.").waitFor();
+      await button(details, "Edit").click();
+      await savedNotes(details);
+      assert.equal(await field(details).inputValue(), marker);
       await t.test(
         "a failed final save pauses both editors and then permits editing and retry",
         async (t) => {
@@ -655,14 +778,204 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
           await details.getByText("9 characters", { exact: true }).waitFor();
         },
       );
-      details.once("dialog", (dialog) => dialog.accept());
-      await details.getByRole("button", { name: "End Interview" }).click();
-      await candidate.getByRole("heading", { name: "Interview ended" }).waitFor();
+      await t.test("pending autosave follows the owner across interview termination", async () => {
+        const gate = Promise.withResolvers();
+        await details.route("**/notes/*", async (route) => {
+          if (route.request().method() === "PUT") await gate.promise;
+          await route.fallback();
+        });
+        try {
+          await field(details).fill("Draft across termination");
+          await field(details).blur();
+          await notes(details).getByText("Saving…").waitFor();
+          details.once("dialog", (dialog) => dialog.accept());
+          await details.getByRole("button", { name: "End Interview" }).click();
+          await candidate.getByRole("heading", { name: "Interview ended" }).waitFor();
+          await details.getByText("Replay unavailable").waitFor();
+          assert.equal(await field(details).inputValue(), "Draft across termination");
+        } finally {
+          gate.resolve();
+        }
+        await savedNotes(details);
+        await details.unroute("**/notes/*");
+      });
       assert.equal(await problem.count(), 0);
       assert.equal(await candidate.locator(".monaco-editor").count(), 0);
       await details.getByText("Replay unavailable").waitFor();
       assert.equal(await details.locator(".monaco-editor").count(), 0);
       assert.equal(await select.count(), 0);
+      await t.test("network recovery and cross-tab comparison preserve the local draft", async () => {
+        assert.deepEqual(ownerWrites, ["POST", "PUT", "PUT", "PUT"]);
+        assert.deepEqual(candidateRequests, []);
+        failPath = notePath;
+        const tab = await open(details.url());
+        try {
+          await notes(tab).getByText(/Could not load/).waitFor();
+          assert.equal(await field(tab).count(), 0);
+          failPath = "";
+          await notes(tab).getByRole("button", { name: "Retry" }).click();
+          await button(tab, "Edit").click();
+          await savedNotes(tab);
+          assert.equal(await field(tab).inputValue(), "Draft across termination");
+          failPath = entryPath;
+          await field(tab).fill("offline edit");
+          await notes(tab).getByText("Save failed", { exact: true }).waitFor();
+          await field(tab).fill("latest offline edit");
+          failPath = "";
+          await tab.evaluate(() => window.dispatchEvent(new Event("online")));
+          await savedNotes(tab);
+          assert.equal(await field(tab).inputValue(), "latest offline edit");
+
+          await field(details).fill("Other draft");
+          await notes(details).getByText("Conflict", { exact: true }).waitFor();
+          await notes(details).getByRole("button", { name: "Compare saved notes" }).click();
+          await notes(details).getByText("latest offline edit", { exact: true }).first().waitFor();
+          assert.equal(await field(details).inputValue(), "Other draft");
+          await notes(details).getByRole("button", { name: "Keep my draft" }).click();
+          await savedNotes(details);
+
+          await field(tab).fill("stale tab");
+          await notes(tab).getByText("Conflict", { exact: true }).waitFor();
+          await notes(tab).getByRole("button", { name: "Compare saved notes" }).click();
+          await notes(tab).getByText("Other draft", { exact: true }).first().waitFor();
+          assert.equal(await field(tab).inputValue(), "stale tab");
+          tab.once("dialog", (dialog) => dialog.accept());
+          await notes(tab).getByRole("button", { name: "Load saved notes" }).click();
+          await savedNotes(tab);
+          assert.equal(await field(tab).inputValue(), "Other draft");
+        } finally {
+          failPath = "";
+          await tab.close();
+        }
+      });
+      await t.test("confirmed delete cancels pending autosave and stays deleted", async () => {
+        const remove = notes(details).getByRole("button", { name: "Delete note", exact: true });
+        await remove.click();
+        await details.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+        const before = ownerWrites.length;
+        await field(details).fill("must never come back");
+        await remove.click();
+        await details.getByRole("button", { name: "Delete permanently" }).click();
+        await notes(details).getByText("No notes yet").waitFor();
+        assert.equal(await field(details).inputValue(), "");
+        await details.waitForTimeout(1100);
+        assert.deepEqual(ownerWrites.slice(before), ["DELETE"]);
+        await details.reload();
+        await notes(details).getByText("No notes yet").waitFor();
+      });
+      await t.test("two editable entries and an unsent composer survive a cross-tab conflict", async () => {
+        const composer = notes(details).getByRole("textbox", { name: "New note" });
+        for (const text of ["alpha", "beta"]) {
+          await composer.fill(text);
+          await button(details, "Add note").click();
+          await entries(details).getByText(text, { exact: true }).waitFor();
+        }
+        const tab = await open(details.url());
+        const row = (page, index) => entries(page).nth(index);
+        try {
+          for (const index of [0, 1])
+            await row(details, index).getByRole("button", { name: "Edit" }).click();
+          await composer.fill("not yet submitted");
+          await row(tab, 0).getByRole("button", { name: "Edit" }).click();
+          await row(tab, 0).getByRole("textbox").fill("remote alpha");
+          await row(tab, 0).getByText("Saved", { exact: true }).waitFor();
+          const first = row(details, 0);
+          const second = row(details, 1);
+          await first.getByRole("textbox").fill("local alpha");
+          await second.getByRole("textbox").fill("local beta");
+          await first.getByText("Conflict", { exact: true }).waitFor();
+          await second.getByText("Saved", { exact: true }).waitFor();
+          await first.getByText("Compare saved notes").click();
+          await first.getByText("remote alpha").waitFor();
+          assert.equal(await first.getByRole("textbox").inputValue(), "local alpha");
+          assert.equal(await second.getByRole("textbox").inputValue(), "local beta");
+          assert.equal(await composer.inputValue(), "not yet submitted");
+          await first.getByText("Keep my draft").click();
+          await first.getByText("Saved", { exact: true }).waitFor();
+          await tab.reload();
+          await entries(tab).getByText("local alpha").waitFor();
+          await entries(tab).getByText("local beta").waitFor();
+          await button(details, "Discard").click();
+          for (const count of [1, 0]) {
+            await button(details, "Delete note").first().click();
+            await details.getByRole("button", { name: "Delete permanently" }).click();
+            await details.waitForFunction(n => document.querySelectorAll('ol[aria-label="Notes timeline"] li').length === n, count);
+          }
+        } finally {
+          await tab.close();
+        }
+      });
+      await t.test("loading, legacy, live and ended badges keep server order", async () => {
+        const tab = await context.newPage();
+        const gate = Promise.withResolvers();
+        try {
+          await tab.route("**/notes", async route => {
+            await gate.promise;
+            const entries = [["legacy", null], ["live", 3700000], ["live", 120000], ["ended", null]]
+              .map(([phase, remainingMs], i) => ({
+                phase, remainingMs, id: String(i), content: "Entry " + i,
+                createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+              }));
+            await route.fulfill({ headers: { "Access-Control-Allow-Origin": origin },
+              json: { success: true, data: { entries, version: '"fixture:1"' } } });
+          });
+          await tab.goto(details.url());
+          await notes(tab).getByText("Loading notes…").waitFor();
+          gate.resolve();
+          await entries(tab).last().waitFor();
+          assert.deepEqual(await entries(tab).locator("span:not(:empty)").allTextContents(),
+            ["Timestamp unavailable", "01:01:40 remaining", "02:00 remaining", "After interview"]);
+        } finally {
+          gate.resolve();
+          await tab.close();
+        }
+      });
+      await t.test("a lost insert response cannot undo another tab's deletion", async () => {
+        const tab = await open(details.url());
+        const release = Promise.withResolvers();
+        const inserted = Promise.withResolvers();
+        const timeout = setTimeout(() => inserted.resolve(0), 15000);
+        try {
+          await notes(tab).getByText("No notes yet").waitFor();
+          await tab.route("**/notes", async (route) => {
+            if (route.request().method() !== "POST") return route.fallback();
+            const response = await route.fetch({ url: apiOrigin + notePath });
+            inserted.resolve(response.status());
+            await release.promise;
+            await route.abort("failed");
+          }, { times: 1 });
+          await field(tab).fill(marker);
+          await button(tab, "Add note").click();
+          assert.equal(await inserted.promise, 201);
+          await details.reload();
+          await entries(details).getByText("After interview").waitFor();
+          await button(details, "Delete").click();
+          await details.getByRole("button", { name: "Delete permanently" }).click();
+          await notes(details).getByText("No notes yet").waitFor();
+          release.resolve();
+          await button(tab, "Retry").click();
+          await button(tab, "Refresh timeline").waitFor();
+          failPath = notePath;
+          await button(tab, "Refresh timeline").click();
+          await notes(tab).getByText(/Could not load/).waitFor();
+          failPath = "";
+          await button(tab, "Retry").click();
+          await notes(tab).getByText("No notes yet").waitFor();
+          await button(tab, "Add note").click();
+          await button(tab, "Refresh timeline").waitFor();
+          assert.equal(await field(tab).inputValue(), marker);
+          assert.equal(await tab.evaluate((value) =>
+            [localStorage, sessionStorage].some((storage) =>
+              Object.values(storage).some((entry) => entry.includes(value))), sentinel), false);
+          await details.reload();
+          await notes(details).getByText("No notes yet").waitFor();
+        } finally {
+          failPath = "";
+          clearTimeout(timeout);
+          release.resolve();
+          await tab.close();
+        }
+      });
       const final = await Interview.findById(item.id).select("+codeSnapshot +snapshotRevision").orFail();
       assert.equal(final.status, "ended");
       assert.equal(final.programmingLanguage, "Python");
@@ -675,6 +988,25 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       assert.ok((await session(details)) === saved);
     },
   );
+  await t.test("a denied edit hides the cached timeline after interview removal", async t => {
+    const item = await create(owner._id);
+    await Interview.updateOne({ _id: item.id }, { status: "ended", endedAt: new Date() });
+    const tab = await open(origin + "/interviews/" + item.id);
+    t.after(() => tab.close());
+    const panel = tab.getByRole("region", { name: "Private notes" });
+    const marker = randomBytes(12).toString("hex");
+    await panel.getByLabel("New note").fill(marker);
+    await panel.getByRole("button", { name: "Add note" }).click();
+    await panel.getByRole("button", { name: "Edit" }).click();
+    await Interview.updateOne({ _id: item.id }, { $currentDate: { deletedAt: true } });
+    const denied = tab.waitForResponse(response => response.request().method() === "PUT" &&
+      response.url().includes("/notes/"));
+    await panel.getByLabel("Edit note").fill("pending edit");
+    assert.equal((await denied).status(), 404);
+    await panel.waitFor({ state: "detached", timeout: 3000 });
+    assert.ok(!(await tab.locator("body").innerText()).includes(marker));
+  });
+
   await t.test("lost admission response can be recovered after the owner starts", async (t) => {
     const item = await create(owner._id);
     const details = await open(item.invitationLink);

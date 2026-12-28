@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import { connectDB } from "./shared/database/database.js";
 import authRoutes from "./modules/authentication/routes/auth.routes.js";
 import healthRoutes from "./shared/routes/health.routes.js";
+import { noteBodyError } from "./modules/private-notes/controllers/private-note.controller.js";
 import interviewRoutes from "./modules/interview-management/routes/interview.routes.js";
 import { attachRooms } from "./modules/candidate-joining/sockets/room.socket.js";
 import admissionRoutes from "./modules/candidate-joining/routes/admission.routes.js";
@@ -25,6 +26,7 @@ app.use(
 );
 
 app.use(express.json());
+app.use("/api/interviews/:id/notes", noteBodyError);
 
 app.use("/api/health", healthRoutes);
 app.use("/api/auth", authRoutes);

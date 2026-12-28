@@ -1,5 +1,6 @@
 "use client";
 
+import { PrivateNotesPanel } from "@/features/private-notes/components/private-notes-panel";
 import { Room } from "@/features/candidate-joining/components/room";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
@@ -200,6 +201,10 @@ export function InterviewDetails({ id }: { id: string }) {
 
   const scheduled = interview.status === "NOT_STARTED";
   const live = interview.status === "LIVE";
+  // Keep the keyed panel outside Room so reconnecting or ending preserves the draft.
+  const notes = (live || interview.status === "ENDED") && (
+    <PrivateNotesPanel key={interview.id} interviewId={interview.id} ended={!live} />
+  );
   const room = (scheduled || live) && (
     <Room
       id={interview.id}
@@ -220,14 +225,15 @@ export function InterviewDetails({ id }: { id: string }) {
   );
   if (live)
     return (
-      <>
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(260px,0.9fr)_minmax(0,2fr)] lg:grid-rows-[auto_auto_1fr] lg:gap-x-5">
         {room}
+        {notes}
         {error && (
-          <p className="error mt-4" role="alert">
+          <p className="error col-span-full" role="alert">
             {error}
           </p>
         )}
-      </>
+      </div>
     );
   const share = scheduled && ["pending", "expired"].includes(interview.invitationStatus);
   const card = "min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7";
@@ -241,7 +247,7 @@ export function InterviewDetails({ id }: { id: string }) {
     ...(interview.endedAt ? [["Ended", dateLabel(interview.endedAt)]] : []),
   ];
   return (
-    <>
+    <div>
       {room}
       <div className="mb-7 flex flex-wrap items-center justify-between gap-5">
         <div className="min-w-0">
@@ -408,6 +414,7 @@ export function InterviewDetails({ id }: { id: string }) {
           )}
         </aside>
       </div>
+      {notes}
       {sharing && share && replacement && (
         <InterviewDialog
           title={message ? "New invitation created" : "Email invitation"}
@@ -435,6 +442,6 @@ export function InterviewDetails({ id }: { id: string }) {
           </button>
         </InterviewDialog>
       )}
-    </>
+    </div>
   );
 }

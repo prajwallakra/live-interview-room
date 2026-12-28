@@ -22,8 +22,8 @@ type Props = {
 export function Workspace({ live, socket, state, controls, save, timer }: Props) {
   const owner = live.role === "interviewer";
   return (
-    <section aria-label="Live interview workspace">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+    <section aria-label="Live interview workspace" className={owner ? "contents" : undefined}>
+      <div className="col-span-full mb-2 flex flex-wrap items-center justify-between gap-4">
         <div className="min-w-0">
           <div className="mb-2 flex flex-wrap items-center gap-3 text-sm text-slate-600">
             <span className="flex items-center gap-2 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
@@ -39,7 +39,8 @@ export function Workspace({ live, socket, state, controls, save, timer }: Props)
           {owner && controls}
         </div>
       </div>
-      <div className="grid items-start gap-5 lg:grid-cols-[minmax(260px,0.9fr)_minmax(0,2fr)]">
+      {/* Owner cards share the parent grid with the independently mounted notes panel. */}
+      <div className={owner ? "contents" : "mt-6 grid items-start gap-5 lg:grid-cols-[minmax(260px,0.9fr)_minmax(0,2fr)]"}>
         <aside className="grid min-w-0 gap-4">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="mb-4 text-xs font-semibold tracking-widest text-slate-500 uppercase">
@@ -81,13 +82,15 @@ export function Workspace({ live, socket, state, controls, save, timer }: Props)
             </p>
           </section>
         </aside>
-        <LocalEditor
-          socket={socket}
-          language={state?.language ?? live.programmingLanguage}
-          canChangeLanguage={owner}
-          readOnly={!permitsEditing(timer)}
-          save={save}
-        />
+        <div className={owner ? "order-last min-w-0 lg:col-start-2 lg:row-start-2 lg:row-span-2" : "min-w-0"}>
+          <LocalEditor
+            socket={socket}
+            language={state?.language ?? live.programmingLanguage}
+            canChangeLanguage={owner}
+            readOnly={!permitsEditing(timer)}
+            save={save}
+          />
+        </div>
       </div>
     </section>
   );

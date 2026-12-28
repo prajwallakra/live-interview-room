@@ -32,7 +32,7 @@ export function InterviewDetailsPage({ id }: { id: string }) {
         </div>
       </header>
       <section className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-9">
-        <InterviewDetails key={id} id={id} />
+        <InterviewDetails key={`${profile.id}:${id}`} id={id} />
       </section>
     </main>
   );
