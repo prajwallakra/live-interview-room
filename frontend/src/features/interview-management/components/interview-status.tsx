@@ -1,3 +1,4 @@
+import Link from "next/link";
 import type { Interview } from "../types/interview.types";
 const statuses = {
   NOT_STARTED: ["Not Started", "bg-blue-50 text-blue-700"],
@@ -16,14 +17,15 @@ export function InterviewStatus({ status }: { status: Interview["status"] }) {
     </span>
   );
 }
-export function ReplayPlaceholder() {
+export function ReplayLink({ id }: { id: string }) {
   return (
-    <button
-      disabled
-      className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600"
-    >
-      Replay unavailable
-    </button>
+    <Link href={`/interviews/${id}/replay`} prefetch={false}
+      className="inline-flex items-center gap-2 rounded-xl bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 1L15 8 3 15Z" fill="currentColor" />
+      </svg>
+      View replay
+    </Link>
   );
 }
 export const invitations = {

@@ -9,7 +9,7 @@ import { interviewApi } from "@/features/interview-management/services/interview
 import { currentInvitation, forgetInvitation } from "../services/owner-invitation";
 import { InterviewDialog } from "./interview-dialog";
 import { CopyInvitation, InvitationPanel } from "./invitation-panel";
-import { InterviewStatus, ReplayPlaceholder, invitations } from "./interview-status";
+import { InterviewStatus, ReplayLink, invitations } from "./interview-status";
 import { Icon } from "@/shared/components/icon";
 import type { Interview, CreatedInterview } from "../types/interview.types";
 
@@ -268,7 +268,7 @@ export function InterviewDetails({ id }: { id: string }) {
             Cancel interview
           </button>
         )}
-        {interview.status === "ENDED" && <ReplayPlaceholder />}
+        {interview.status === "ENDED" && <ReplayLink id={interview.id} />}
       </div>
       {error && (
         <p role="alert" className="error mb-4 rounded-xl bg-rose-50 p-4">

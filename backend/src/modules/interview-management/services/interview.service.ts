@@ -1,3 +1,5 @@
+import { Recording } from "../../session-replay/services/recording.js";
+import { starterCode } from "../../live-collaboration/utils/starter-code.js";
 import { hashToken } from "../../../shared/utils/token.js";
 import { randomBytes } from "node:crypto";
 import { Types } from "mongoose";
@@ -207,12 +209,17 @@ export async function transitionInterview(
   const owner = { _id: interviewId, interviewerId, deletedAt: { $exists: false } };
   const starting = action === "start";
   if (!starting && !finalRevision) throw new Error("Final document revision required");
+  // Pin the actual template at start, even if the instance restarts before the first snapshot.
+  const initial = starting ? await Interview.findOne(owner).select("programmingLanguage").lean() : null;
+  if (starting && !initial) throw new InterviewNotFoundError();
+  const language = initial?.programmingLanguage ?? "";
+  const code = starterCode(language);
   // Check ownership, state and admission in the same write as the transition.
   const interview = await Interview.findOneAndUpdate(
     starting
       ? {
           ...owner,
-          status: "scheduled",
+          status: "scheduled", programmingLanguage: language,
           consumedAt: { $type: "date" },
           guestHash: { $type: "string", $regex: /^[a-f0-9]{64}$/ },
           guestExpiresAt: { $type: "date" },
@@ -220,7 +227,7 @@ export async function transitionInterview(
         }
       : { ...owner, status: "live", snapshotRevision: finalRevision! },
     starting
-      ? { $set: { status: "live" }, $currentDate: { startedAt: true } }
+      ? { $set: { status: "live", replayData: Recording.start(code, language).frame(0, code, language) }, $currentDate: { startedAt: true } }
       : { $set: { status: "ended" }, $currentDate: { endedAt: true }, $unset: { guestHash: 1 } },
     {
       returnDocument: "after",

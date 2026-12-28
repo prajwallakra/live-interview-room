@@ -41,10 +41,10 @@ function decodeText(update: Uint8Array, snapshot = false) {
 export class LiveDocument {
   private readonly doc = new Y.Doc();
 
-  constructor(language: string, snapshot?: Uint8Array) {
+  constructor(language: string, snapshot?: Uint8Array, initialCode?: string) {
     const text = this.doc.getText("code");
     if (snapshot === undefined) {
-      text.insert(0, starterCode(language));
+      text.insert(0, initialCode ?? starterCode(language));
       return;
     }
     try {
@@ -84,6 +84,8 @@ export class LiveDocument {
       throw new Error("Unable to restore the interview document");
     }
   }
+
+  code() { return this.doc.getText("code").toString(); }
 
   snapshot() {
     const bytes = Y.encodeStateAsUpdate(this.doc);

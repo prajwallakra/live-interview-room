@@ -1,4 +1,5 @@
-import { Schema, model, type Document, type Types } from "mongoose";
+import { MAX_REPLAY } from "../../session-replay/services/recording.js";
+import { mongo, Schema, model, type Document, type Types } from "mongoose";
 
 export type InterviewStatus = "scheduled" | "live" | "ended" | "cancelled";
 
@@ -11,6 +12,7 @@ export interface InterviewDocument extends Document {
   durationMinutes: number;
   programmingLanguage: string;
   codeSnapshot?: Buffer;
+  replayData?: Buffer;
   snapshotRevision?: number;
   snapshotSavedAt?: Date;
   scheduledAt?: Date;
@@ -48,6 +50,15 @@ const interviewSchema = new Schema<InterviewDocument>(
       maxlength: 40,
     },
     codeSnapshot: { type: Buffer, select: false },
+    replayData: {
+      type: Buffer,
+      select: false,
+      validate: {
+        validator: (value: Buffer | mongo.Binary) =>
+          (value instanceof mongo.Binary ? value.length() : value.length) <= MAX_REPLAY,
+        message: "Invalid recording size.",
+      },
+    },
     snapshotRevision: { type: Number, min: 1, select: false },
     snapshotSavedAt: { type: Date, select: false },
     scheduledAt: Date,

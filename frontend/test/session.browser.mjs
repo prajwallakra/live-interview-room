@@ -216,7 +216,10 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     await first.getByRole("button", { name: "Next" }).click();
     await first.getByRole("heading", { name: "Frontend exercise", level: 2 }).waitFor();
     await first.getByRole("button", { name: /Ended/ }).click();
-    assert.ok(await first.getByRole("button", { name: "Replay unavailable" }).isDisabled());
+    const legacyReplay = await open(origin + "/interviews/" + ended.id + "/replay");
+    await legacyReplay.getByText("Replay unavailable", { exact: true }).waitFor();
+    await legacyReplay.close();
+    await first.getByRole("link", { name: "View replay" }).waitFor();
     await first.getByRole("button", { name: /Live/ }).click();
     await first.getByText("No interviews in this view").waitFor();
     await first.getByRole("button", { name: /^All/ }).click();
@@ -791,7 +794,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
           details.once("dialog", (dialog) => dialog.accept());
           await details.getByRole("button", { name: "End Interview" }).click();
           await candidate.getByRole("heading", { name: "Interview ended" }).waitFor();
-          await details.getByText("Replay unavailable").waitFor();
+          await details.getByRole("link", { name: "View replay" }).waitFor();
           assert.equal(await field(details).inputValue(), "Draft across termination");
         } finally {
           gate.resolve();
@@ -801,7 +804,7 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       });
       assert.equal(await problem.count(), 0);
       assert.equal(await candidate.locator(".monaco-editor").count(), 0);
-      await details.getByText("Replay unavailable").waitFor();
+      await details.getByRole("link", { name: "View replay" }).waitFor();
       assert.equal(await details.locator(".monaco-editor").count(), 0);
       assert.equal(await select.count(), 0);
       await t.test("network recovery and cross-tab comparison preserve the local draft", async () => {
@@ -984,10 +987,95 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       const restored = new Y.Doc();
       Y.applyUpdate(restored, final.codeSnapshot);
       assert.equal(restored.getText("code").toString(), "print(42)");
+      await t.test("owner replay matches final saved text after restart, with independent note CRUD", async () => {
+        const tab = await context.newPage();
+        try {
+          const pending = tab.waitForResponse(r => r.url().endsWith("/replay") && r.url().includes("/api/") && r.request().method() === "GET");
+          await tab.goto(origin + "/interviews/" + item.id + "/replay");
+          const response = await pending;
+          assert.equal(response.status(), 200);
+          const { data } = await response.json();
+          assert.equal(data.status, "complete");
+          assert.deepEqual(new Set(data.events.filter(e => e.type === "edit").map(e => e.actor)), new Set(["candidate", "interviewer"]));
+          assert.ok(data.events.some(e => e.type === "language" && e.language === "Rust"));
+          const { timeline } = await import("../src/features/session-replay/utils/playback.ts");
+          const last = timeline(data)(data.durationMs);
+          assert.equal(last.code, restored.getText("code").toString());
+          assert.equal(last.language, final.programmingLanguage);
+          const slider = tab.getByRole("slider");
+          await tab.locator(".monaco-editor .view-lines").waitFor();
+          for (const rate of [2, 4, 1]) {
+            const control = tab.getByRole("button", { name: rate + "x", exact: true });
+            await control.click();
+            assert.equal(await control.getAttribute("aria-pressed"), "true");
+          }
+          await tab.getByRole("button", { name: "Play", exact: true }).click();
+          await tab.waitForFunction(() => document.querySelector('input[type="range"]').valueAsNumber > 0);
+          await tab.getByRole("button", { name: "Pause" }).click();
+          const paused = await slider.inputValue();
+          await tab.waitForTimeout(150);
+          assert.equal(await slider.inputValue(), paused);
+          await tab.getByRole("button", { name: "Restart" }).click();
+          assert.equal(await slider.inputValue(), "0");
+          await tab.getByRole("button", { name: "Forward 10 seconds" }).click();
+          assert.equal(await slider.inputValue(), "10000");
+          await tab.getByRole("button", { name: "Back 10 seconds" }).click();
+          assert.equal(await slider.inputValue(), "0");
+          await slider.press("End");
+          await tab.waitForFunction(() => document.querySelector(".view-lines")?.textContent.includes("print(42)"));
+          await tab.getByLabel("New note").fill(marker);
+          await button(tab, "Add note").click();
+          await entries(tab).getByText("After interview").waitFor();
+          await button(tab, "Edit").click();
+          await tab.getByLabel("Edit note").fill("Review " + sentinel);
+          await savedNotes(tab);
+          await tab.reload();
+          await entries(tab).getByText("Review " + sentinel).waitFor();
+          await button(tab, "Delete").click();
+          await tab.getByRole("button", { name: "Delete permanently" }).click();
+          await notes(tab).getByText("No notes yet").waitFor();
+          await tab.setViewportSize({ width: 375, height: 800 });
+          await tab.locator(".monaco-editor").waitFor();
+          assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        } finally { await tab.close(); }
+      });
       restored.destroy();
       assert.ok((await session(details)) === saved);
     },
   );
+  await t.test("replay loading, partial, empty, expired and failed recording responses", async () => {
+    const item = await create(owner._id);
+    await Interview.updateOne({ _id: item.id }, { status: "ended", endedAt: new Date() });
+    const tab = await context.newPage();
+    const gate = Promise.withResolvers();
+    let status = 200;
+    const data = {
+      title: "Replay states", version: 1, initialCode: "", initialLanguage: "Go",
+      status: "partial", durationMs: 30000, events: [],
+    };
+    try {
+      await tab.route("**/api/interviews/*/replay", async route => {
+        await gate.promise;
+        await route.fulfill({ status, headers: { "Access-Control-Allow-Origin": origin },
+          json: status === 200 ? { success: true, data } : { success: false, message: "Replay request failed" } });
+      });
+      await tab.goto(origin + "/interviews/" + item.id + "/replay");
+      await tab.getByText("Loading replay…").waitFor();
+      gate.resolve();
+      await tab.getByText(/Partial recording/).waitFor();
+      await tab.getByText("No changes recorded").waitFor();
+      assert.ok(await tab.getByRole("slider").isDisabled());
+      status = 503;
+      await tab.reload();
+      await tab.getByText(/Replay request failed/).waitFor();
+      status = 410;
+      await tab.getByRole("button", { name: "Retry" }).click();
+      await tab.getByText(/recording has expired/).waitFor();
+    } finally {
+      gate.resolve();
+      await tab.close();
+    }
+  });
   await t.test("a denied edit hides the cached timeline after interview removal", async t => {
     const item = await create(owner._id);
     await Interview.updateOne({ _id: item.id }, { status: "ended", endedAt: new Date() });

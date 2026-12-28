@@ -1,3 +1,4 @@
+import { replay } from "../../session-replay/controllers/replay.controller.js";
 import { Router } from "express";
 
 import privateNotes from "../../private-notes/routes/private-note.routes.js";
@@ -15,11 +16,12 @@ import {
 
 const router = Router();
 
-router.use("/:id/notes", (_req, res, next) => {
+router.use(["/:id/notes", "/:id/replay"], (_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
 router.use(requireAuth);
+router.get("/:id/replay", replay);
 router.use("/:id/notes", privateNotes);
 router.post("/", create);
 router.get("/", list);

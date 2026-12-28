@@ -1,9 +1,10 @@
+import { Recording, decodeRecording } from "../../session-replay/services/recording.js";
 import { mongo, Types } from "mongoose";
 import { deadlineAt } from "../../interview-timer/utils/deadline.js";
 import Interview from "../../interview-management/models/interview.model.js";
 import { LiveDocument, MAX_STATE } from "./document.js";
 
-export type Frame = { codeSnapshot: Buffer; programmingLanguage: string; snapshotRevision: number };
+export type Frame = { replayData?: Buffer; codeSnapshot: Buffer; programmingLanguage: string; snapshotRevision: number };
 export type SaveState = "pending" | "saved" | "retrying";
 
 export async function loadDocument(id: string) {
@@ -13,7 +14,7 @@ export async function loadDocument(id: string) {
     { _id: new Types.ObjectId(id), status: "live" },
     {
       projection: {
-        codeSnapshot: 1, snapshotRevision: 1, snapshotSavedAt: 1, programmingLanguage: 1,
+        replayData: 1, codeSnapshot: 1, snapshotRevision: 1, snapshotSavedAt: 1, programmingLanguage: 1,
         startedAt: 1, durationMinutes: 1,
       },
     },
@@ -29,8 +30,23 @@ export async function loadDocument(id: string) {
   const { codeSnapshot, snapshotRevision, snapshotSavedAt, programmingLanguage: language } = row;
   if (typeof language !== "string" || !language.trim() || language.length > 40)
     throw new Error("Invalid interview language");
-  if (codeSnapshot === undefined && snapshotRevision === undefined && snapshotSavedAt === undefined)
-    return { deadline, document: new LiveDocument(language), language, revision: 0 };
+  const started = row.startedAt?.getTime?.() ?? NaN;
+  const restore = (revision: number, code?: string) => {
+    if (!(row.replayData instanceof mongo.Binary)) return {};
+    try {
+      const bytes = row.replayData.value();
+      const initial = code ?? decodeRecording(bytes, 0).history.initialCode;
+      return { recording: Recording.restore(bytes, revision, initial, language), initial };
+    } catch {
+      // Never let corrupt optional history prevent recovery of a valid live snapshot.
+      console.warn("Recording could not be restored.");
+      return {};
+    }
+  };
+  if (codeSnapshot === undefined && snapshotRevision === undefined && snapshotSavedAt === undefined) {
+    const { recording, initial } = restore(0);
+    return { deadline, started, recording, document: new LiveDocument(language, undefined, initial), language, revision: 0 };
+  }
   if (
     !(codeSnapshot instanceof mongo.Binary) ||
     codeSnapshot.sub_type !== 0 ||
@@ -41,9 +57,10 @@ export async function loadDocument(id: string) {
     !Number.isFinite(snapshotSavedAt.getTime())
   )
     throw new Error("Invalid saved interview");
+  const document = new LiveDocument(language, codeSnapshot.value());
   return {
-    deadline,
-    document: new LiveDocument(language, codeSnapshot.value()),
+    deadline, started, document,
+    recording: restore(snapshotRevision, document.code()).recording,
     language,
     revision: snapshotRevision as number,
   };

@@ -8,7 +8,7 @@ import { Icon } from "@/shared/components/icon";
 import { noDates, useInterviews } from "../hooks/use-interviews";
 import type { Interview } from "../types/interview.types";
 
-import { InterviewStatus, ReplayPlaceholder, invitations } from "./interview-status";
+import { InterviewStatus, ReplayLink, invitations } from "./interview-status";
 
 const labels = { all: "All", notStarted: "Not Started", live: "Live", ended: "Ended" };
 
@@ -57,7 +57,7 @@ function InterviewCard({ item, onDelete }: { item: Interview; onDelete: () => vo
         </div>
       </div>
       <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto">
-        {item.status === "ENDED" && <ReplayPlaceholder />}
+        {item.status === "ENDED" && <ReplayLink id={item.id} />}
         <Link
           className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
           href={`/interviews/${item.id}`}

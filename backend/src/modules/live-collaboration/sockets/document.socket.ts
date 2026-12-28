@@ -1,3 +1,4 @@
+import type { Recording } from "../../session-replay/services/recording.js";
 import type { Server, Socket } from "socket.io";
 import { z } from "zod";
 import { interviewClock } from "../../interview-timer/utils/deadline.js";
@@ -23,6 +24,8 @@ function limits() {
 }
 
 type Session = {
+  started: number;
+  recording: Recording | undefined;
   deadline: number | undefined;
   language: string;
   writer: SnapshotWriter;
@@ -64,9 +67,10 @@ function timerState(session: Session) {
   };
 }
 
-function canEdit(session: Session, socket: Socket) {
+function canEdit(session: Session, socket: Socket, accept?: (elapsed: number) => void) {
   const timer = timerState(session);
   if (timer.readOnly) socket.emit("timer:sync", timer);
+  if (!timer.readOnly && timer.serverNow !== null) accept?.(timer.serverNow - session.started);
   return !timer.readOnly;
 }
 
@@ -113,12 +117,13 @@ export async function openDocument(io: Server, id: string) {
   if (loading) return loading;
 
   const task = loadDocument(id)
-    .then(({ document, language, revision, deadline }) => {
+    .then(({ document, language, revision, deadline, recording, started }) => {
       const writer = new SnapshotWriter(
         revision,
         async (snapshotRevision) => {
           // Capture both values synchronously before yielding to another edit.
           await saveDocument(id, {
+            ...(recording && { replayData: recording.frame(snapshotRevision, document.code(), session.language) }),
             snapshotRevision,
             codeSnapshot: document.snapshot(),
             programmingLanguage: session.language,
@@ -130,7 +135,7 @@ export async function openDocument(io: Server, id: string) {
         },
       );
       const session: Session = {
-        deadline,
+        deadline, recording, started,
         document,
         language,
         writer,
@@ -243,8 +248,10 @@ export function attachDocument(socket: Socket) {
     const parsed = languageChange.safeParse(args[0]);
     if (args.length !== 1 || !parsed.success) return reply({ ok: false, error: "invalid_language" });
     if (session.language !== parsed.data.language) {
-      if (!canEdit(session, socket)) return reply({ ok: false, error: "forbidden" });
+      let elapsed = NaN;
+      if (!canEdit(session, socket, ms => { elapsed = ms; })) return reply({ ok: false, error: "forbidden" });
       session.language = parsed.data.language;
+      session.recording?.changeLanguage(session.language, elapsed);
       session.writer.changed();
     }
     publishWorkspace(io, id);
@@ -289,9 +296,11 @@ export function attachDocument(socket: Socket) {
           return;
         }
         if (!canEdit(session, socket)) return reject("forbidden");
-        const update = session.document.apply(bytes, () => canEdit(session, socket));
+        let elapsed = NaN;
+        const update = session.document.apply(bytes, () => canEdit(session, socket, ms => { elapsed = ms; }));
         if (update === null) return reject("forbidden");
         if (update) {
+          session.recording?.edit(session.document.code(), socket.data.role, elapsed);
           session.writer.changed();
           for (const peer of participants(io, id)) {
             if (peer !== socket) peer.emit("doc:update", { update });
