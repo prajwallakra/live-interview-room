@@ -1,3 +1,4 @@
+import { notifyAdmission } from "../sockets/room.socket.js";
 import type { Request, Response } from "express";
 import { admission, invitation } from "../validators/admission.validation.js";
 import { recoverCandidate, reserveCandidate, resolveInvitation } from "../services/admission.js";
@@ -33,9 +34,8 @@ export async function admit(req: Request, res: Response) {
     if ("displayName" in input.data) {
       const guest = await reserveCandidate(token, input.data.displayName, req.authUserId, guestToken);
       if (guest) {
-        req.app.locals.rooms
-          ?.to(guest.interviewId)
-          .emit("room:admitted", { candidateName: input.data.displayName });
+        if (req.app.locals.rooms)
+          notifyAdmission(req.app.locals.rooms, guest.interviewId, input.data.displayName);
         res.status(201).json({ success: true, data: guest });
         return;
       }

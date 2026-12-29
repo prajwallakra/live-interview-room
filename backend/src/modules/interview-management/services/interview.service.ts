@@ -133,17 +133,25 @@ export function invitationUrl(token: string) {
 export async function regenerateInvitation(
   interviewerId: string,
   interviewId: string,
-): Promise<CreatedInterview> {
+  replaceAdmitted = false,
+) {
   const owner = { _id: interviewId, interviewerId, deletedAt: { $exists: false } };
-  const current = await Interview.findOne(owner).select("scheduledAt +invitationTokenHash");
+  const current = await Interview.findOne(owner).select(
+    "scheduledAt status consumedAt +guestHash +invitationTokenHash",
+  );
   if (!current) throw new InterviewNotFoundError();
+  if (current.status !== "scheduled")
+    throw new InterviewConflictError("Invitations can only be regenerated before the interview starts.");
+  if (Boolean(current.consumedAt) !== replaceAdmitted)
+    throw new InterviewConflictError("Candidate admission changed. Refresh and confirm the replacement.");
+
   const token = randomBytes(32).toString("base64url");
-  // Compare the previous digest and the reservation in the same write as rotation.
+  // Compare both the invitation and admission in the write that revokes them.
   const updated = await Interview.findOneAndUpdate(
     {
       ...owner,
       status: "scheduled",
-      consumedAt: { $exists: false },
+      consumedAt: current.consumedAt ?? { $exists: false },
       invitationTokenHash: current.invitationTokenHash,
     },
     {
@@ -151,6 +159,8 @@ export async function regenerateInvitation(
         invitationTokenHash: hashToken(token),
         invitationExpiresAt: invitationExpiry(current.scheduledAt),
       },
+      $unset: { consumedAt: 1, candidateName: 1, guestHash: 1, guestExpiresAt: 1 },
+      ...(current.guestHash && { $addToSet: { revokedGuestHashes: current.guestHash } }),
     },
     { returnDocument: "after", runValidators: true },
   );
@@ -158,7 +168,10 @@ export async function regenerateInvitation(
     throw new InterviewConflictError(
       "This invitation changed or is no longer replaceable. Refresh the interview.",
     );
-  return { ...toView(updated), invitationLink: invitationUrl(token) };
+  return {
+    invitation: { ...toView(updated), invitationLink: invitationUrl(token) },
+    revokedGuestHash: current.guestHash,
+  };
 }
 
 export const getInterview = async (
@@ -240,7 +253,7 @@ export async function transitionInterview(
         }
       : { ...owner, status: "live", snapshotRevision: finalRevision! },
     starting
-      ? { $set: { status: "live", replayData: Recording.start(code, language).frame(0, code, language) }, $currentDate: { startedAt: true } }
+      ? { $set: { status: "live", replayData: Recording.start(code, language).frame(0, code, language) }, $currentDate: { startedAt: true }, $unset: { revokedGuestHashes: 1 } }
       : { $set: { status: "ended" }, $currentDate: { endedAt: true }, $unset: { guestHash: 1 } },
     {
       returnDocument: "after",

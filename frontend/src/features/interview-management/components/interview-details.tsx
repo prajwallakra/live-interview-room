@@ -28,6 +28,7 @@ export function InterviewDetails({ id }: { id: string }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [replacement, setReplacement] = useState<CreatedInterview>();
+  const [regenerating, setRegenerating] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [message, setMessage] = useState("");
 
@@ -93,7 +94,18 @@ export function InterviewDetails({ id }: { id: string }) {
   }, [id, replacement, interview]);
 
   const admitted = useCallback(
-    (candidateName: string) => {
+    (candidateName: string | null) => {
+      if (candidateName === null) {
+        // Another owner tab may have replaced the admission. Only the requesting
+        // tab receives the raw link, and its response may arrive before this event.
+        void interviewApi.get(id).then((latest) => {
+          setInterview((current) =>
+            current?.status === "NOT_STARTED" && current.invitationStatus === "consumed" &&
+            latest.invitationStatus === "pending" ? latest : current,
+          );
+        }).catch(() => setError("Candidate access changed. Refresh the interview."));
+        return;
+      }
       forgetInvitation(id);
       setSharing(false);
       setInterview((current) =>
@@ -157,7 +169,9 @@ export function InterviewDetails({ id }: { id: string }) {
       !window.confirm(
         cancelling
           ? "Cancel this interview? Candidate access will end immediately."
-          : "Replace this invitation? The old link will stop working immediately.",
+          : interview.invitationStatus === "consumed"
+            ? "Regenerate the invitation? The admitted candidate will be disconnected and lose access immediately. Their old link and session will no longer work."
+            : "Replace this invitation? The old link will stop working immediately.",
       )
     )
       return;
@@ -171,7 +185,8 @@ export function InterviewDetails({ id }: { id: string }) {
         setReplacement(undefined);
         setMessage("Interview cancelled.");
       } else {
-        const item = await interviewApi.regenerate(id);
+        setRegenerating(true);
+        const item = await interviewApi.regenerate(id, interview.invitationStatus === "consumed");
         setInterview(item);
         setReplacement(item);
         setMessage("The previous link is no longer valid.");
@@ -180,6 +195,7 @@ export function InterviewDetails({ id }: { id: string }) {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Unable to update this interview.");
     } finally {
+      setRegenerating(false);
       setBusy(false);
     }
   }
@@ -216,13 +232,16 @@ export function InterviewDetails({ id }: { id: string }) {
       onLifecycle={lifecycle}
       controls={
         live && (
-          <button
-            className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
-            disabled={busy}
-            onClick={() => void transition("end")}
-          >
-            {busy ? "Updating…" : "End Interview"}
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs text-slate-500">Invitations are locked during the interview.</span>
+            <button
+              className="rounded-xl bg-rose-700 px-5 py-3 text-sm font-semibold text-white hover:bg-rose-800"
+              disabled={busy}
+              onClick={() => void transition("end")}
+            >
+              {busy ? "Updating…" : "End Interview"}
+            </button>
+          </div>
         )
       }
     />
@@ -331,37 +350,39 @@ export function InterviewDetails({ id }: { id: string }) {
                   {dateLabel(interview.invitationExpiresAt)}
                 </p>
               )}
-              <div className="mt-6 flex flex-wrap items-center gap-5 border-t border-slate-100 pt-5">
-                {replacement && (
-                  <button
-                    className="flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800"
-                    disabled={busy}
-                    onClick={() => {
-                      setMessage("");
-                      setSharing(true);
-                    }}
-                  >
-                    <Icon name="email" />
-                    Email invitation
-                  </button>
-                )}
-                <button
-                  className="text-link flex items-center gap-2 py-2"
-                  disabled={busy}
-                  onClick={() => void change("replace")}
-                >
-                  <Icon name="refresh" />
-                  Regenerate link
-                </button>
-              </div>
             </>
           )}
           {!share && (
             <p className="mt-5 text-sm leading-6 text-slate-600">
               {ready
                 ? "The invitation has been used. The candidate can reconnect from their original tab."
-                : "This invitation is closed and cannot be used to join."}
+                : "This invitation is closed. Links can only be regenerated before the interview starts."}
             </p>
+          )}
+          {scheduled && (
+            <div className="mt-6 flex flex-wrap items-center gap-5 border-t border-slate-100 pt-5">
+              {share && replacement && (
+                <button
+                  className="flex items-center gap-2 rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white hover:bg-blue-800"
+                  disabled={busy}
+                  onClick={() => {
+                    setMessage("");
+                    setSharing(true);
+                  }}
+                >
+                  <Icon name="email" />
+                  Email invitation
+                </button>
+              )}
+              <button
+                className="text-link flex items-center gap-2 py-2"
+                disabled={busy}
+                onClick={() => void change("replace")}
+              >
+                <Icon name="refresh" />
+                {regenerating ? "Regenerating…" : "Regenerate link"}
+              </button>
+            </div>
           )}
         </section>
         <ProblemStatement text={interview.problemStatement} description={interview.description}

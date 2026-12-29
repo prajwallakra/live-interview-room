@@ -15,7 +15,7 @@ import type {
 export function useRoom(
   id: string,
   guest: boolean,
-  onAdmission?: (name: string) => void,
+  onAdmission?: (name: string | null) => void,
   onLifecycle?: LifecycleListener,
 ) {
   const [room, setRoom] = useState<RoomState>({ state: "connecting" });
@@ -81,7 +81,7 @@ export function useRoom(
           onLifecycle?.("ENDED", endedAt);
         },
       );
-      socket.on("room:admitted", ({ candidateName }: { candidateName: string }) =>
+      socket.on("room:admitted", ({ candidateName }: { candidateName: string | null }) =>
         onAdmission?.(candidateName),
       );
       const interrupted = () => {

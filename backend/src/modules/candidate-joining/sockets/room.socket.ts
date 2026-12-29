@@ -25,14 +25,15 @@ export async function authorizeRoom(auth: unknown) {
   const allowed: InterviewStatus[] = ["scheduled", "live"];
   const filter = { _id: input.interviewId, status: { $in: allowed } };
   if ("guestToken" in input) {
+    const guestHash = hashToken(input.guestToken);
     const room = await Interview.findOne({
       ...filter,
-      guestHash: hashToken(input.guestToken),
+      guestHash,
       consumedAt: { $exists: true },
       guestExpiresAt: { $gt: new Date() },
     }).select("guestExpiresAt");
     if (!room?.guestExpiresAt) throw new Error("Access denied");
-    return { id: input.interviewId, role: "candidate", until: room.guestExpiresAt.getTime() };
+    return { id: input.interviewId, role: "candidate", guestHash, until: room.guestExpiresAt.getTime() };
   }
   const claims = jwt.verify(input.accessToken, getJwtSecret(), { algorithms: ["HS256"] });
   if (
@@ -71,6 +72,19 @@ function liveSnapshot(id: string, role: string, room: PublicRoom) {
   };
 }
 
+// Scope disconnection to the revoked admission, including all of its tabs.
+// A later admission must survive even if this notification runs late.
+export function notifyAdmission(io: Server, id: string, candidateName: string | null, revokedHash?: string) {
+  for (const sid of io.sockets.adapter.rooms.get(id) ?? []) {
+    const peer = io.sockets.sockets.get(sid);
+    if (!peer || peer.data.id !== id) continue;
+    if (revokedHash && peer.data.role === "candidate" && peer.data.guestHash === revokedHash)
+      peer.disconnect(true);
+    else if (peer.data.role === "interviewer" && !peer.data.live)
+      peer.emit("room:admitted", { candidateName });
+  }
+}
+
 // One local server. Only deliver live content to still-authorized room members.
 export async function notifyLifecycle(io: Server, interview: InterviewView) {
   const { id } = interview;
@@ -88,10 +102,17 @@ export async function notifyLifecycle(io: Server, interview: InterviewView) {
     return;
   }
   if (interview.status !== "LIVE") return;
+  // A pre-rotation handshake may still be completing as the new candidate starts.
+  const admission = await Interview.findOne({ _id: id, status: "live" }).select("status +guestHash").lean();
+  if (!admission?.guestHash) return;
   const { language: programmingLanguage } = await openDocument(io, id);
   for (const socketId of io.of("/").adapter.rooms.get(id) ?? []) {
     const socket = io.sockets.sockets.get(socketId);
     if (!socket || socket.data.id !== id || socket.data.until <= Date.now()) continue;
+    if (socket.data.role === "candidate" && socket.data.guestHash !== admission.guestHash) {
+      socket.disconnect(true);
+      continue;
+    }
     socket.data.live = true;
     socket.emit(
       "interview:started",
@@ -118,8 +139,12 @@ export function attachRooms(server: HttpServer) {
     try {
       attachDocument(socket);
       await socket.join(id);
-      // Cancellation may have occurred between handshake validation and joining.
-      const room = await Interview.findOne({ _id: id, status: { $in: ["scheduled", "live"] } })
+      // Rotation or cancellation may have occurred after handshake validation.
+      const room = await Interview.findOne({
+        _id: id,
+        status: { $in: ["scheduled", "live"] },
+        ...(role === "candidate" && { guestHash: socket.data.guestHash }),
+      })
         .select(
           "title candidateName durationMinutes status startedAt problemStatement programmingLanguage",
         )

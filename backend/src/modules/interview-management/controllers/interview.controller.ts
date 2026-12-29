@@ -1,7 +1,7 @@
 import type { Server } from "socket.io";
 import { timersFor } from "../../interview-timer/services/timer.js";
 import { EndUnconfirmed, SaveFailed } from "../services/finalization.js";
-import { notifyLifecycle } from "../../candidate-joining/sockets/room.socket.js";
+import { notifyAdmission, notifyLifecycle } from "../../candidate-joining/sockets/room.socket.js";
 import { sendInvitation } from "../services/invitation.service.js";
 import type { Request, Response } from "express";
 import { Types } from "mongoose";
@@ -183,7 +183,10 @@ export async function regenerate(req: Request, res: Response) {
   const id = req.params.id;
   if (typeof id !== "string" || !validId(id)) return sendServiceError(res, new InterviewNotFoundError());
   try {
-    const data = await regenerateInvitation(owner, id);
+    const { invitation: data, revokedGuestHash } = await regenerateInvitation(
+      owner, id, req.body?.replaceAdmitted === true,
+    );
+    if (revokedGuestHash) notifyAdmission(req.app.locals.rooms, data.id, null, revokedGuestHash);
     res.set("Cache-Control", "no-store").json({ success: true, data });
   } catch (error) {
     sendServiceError(res, error);

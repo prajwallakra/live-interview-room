@@ -24,6 +24,7 @@ export interface InterviewDocument extends Document {
   consumedAt?: Date;
   candidateName?: string;
   guestHash?: string;
+  revokedGuestHashes?: string[];
   guestExpiresAt?: Date;
   status: InterviewStatus;
   createdAt: Date;
@@ -70,6 +71,7 @@ const interviewSchema = new Schema<InterviewDocument>(
     consumedAt: Date,
     candidateName: { type: String, trim: true, maxlength: 80 },
     guestHash: { type: String, select: false, unique: true, sparse: true },
+    revokedGuestHashes: { type: [String], default: undefined, select: false },
     guestExpiresAt: Date,
     status: {
       type: String,

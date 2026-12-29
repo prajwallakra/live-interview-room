@@ -18,7 +18,7 @@ export function Room({
   guest?: boolean;
   controls?: ReactNode;
   onLifecycle?: LifecycleListener;
-  onAdmission?: (name: string) => void;
+  onAdmission?: (name: string | null) => void;
 }) {
   const room = useRoom(id, guest, onAdmission, onLifecycle);
   if (room.state === "ended")

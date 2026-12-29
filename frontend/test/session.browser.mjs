@@ -335,24 +335,50 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   assert.equal(new URL(host.url()).pathname, "/interviews/" + own.id);
   assert.equal((await Interview.findById(own.id)).consumedAt, undefined);
   await host.close();
-  await t.test("existing owner details update on admission without a reload", async () => {
+  await t.test("owner confirms waiting candidate replacement and shares the new link", async (t) => {
     const item = await create(owner._id);
     const details = await open(item.invitationLink);
     await details.getByText("Connected as interviewer.").waitFor();
     await details.getByText("Not admitted").waitFor();
-    const result = await fetch(apiOrigin + "/api/invites/join", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token: item.invitationLink.split("/").pop(),
-        displayName: "Jordan",
-        guestToken: randomBytes(32).toString("base64url"),
-      }),
+    const visitor = await browser.newContext();
+    t.after(() => visitor.close());
+    await routeTestServer(visitor);
+    const candidate = await visitor.newPage();
+    const join = async (link, name) => {
+      await candidate.goto(link);
+      await candidate.getByLabel("Display name").fill(name);
+      await candidate.getByRole("button", { name: "Join interview" }).click();
+      await candidate.getByText("Waiting for interviewer").waitFor();
+      await details.getByText(name, { exact: true }).waitFor();
+      await details.getByText("Candidate admitted").waitFor();
+    };
+    await join(item.invitationLink, "Jordan");
+    const replace = details.getByRole("button", { name: "Regenerate link" });
+    details.once("dialog", (prompt) => prompt.dismiss());
+    await replace.click();
+    assert.ok(await details.getByRole("button", { name: "Start Interview" }).isEnabled());
+    let warning;
+    details.once("dialog", (prompt) => {
+      warning = prompt.message();
+      return prompt.accept();
     });
-    assert.equal(result.status, 201);
-    await details.getByText("Jordan").waitFor();
-    await details.getByText("Candidate admitted").waitFor();
-    assert.equal(await details.getByText("Regenerate link").count(), 0);
+    await replace.click();
+    assert.match(warning, /disconnected and lose access/);
+    const dialog = details.getByRole("dialog");
+    await dialog.getByText("New invitation created").waitFor();
+    await candidate.getByText("Disconnected", { exact: true }).waitFor();
+    const fresh = await dialog.getByLabel("Candidate invitation link").inputValue();
+    assert.ok(fresh !== item.invitationLink);
+    await dialog.getByRole("button", { name: "Copy", exact: true }).click();
+    await dialog.getByText(/Link copied|Link selected/).waitFor();
+    assert.ok(await dialog.getByLabel("Candidate email").isVisible());
+    await dialog.getByRole("button", { name: "Done" }).click();
+    await details.getByText("Not admitted").waitFor();
+    await details.getByText("Invitation pending").waitFor();
+    assert.ok(await details.getByRole("button", { name: "Start Interview" }).isDisabled());
+    assert.ok(await details.getByRole("button", { name: "Email invitation" }).isEnabled());
+    assert.ok(await replace.isEnabled());
+    await join(fresh, "Taylor");
     assert.ok((await session(details)) === saved);
     await details.close();
   });

@@ -431,6 +431,107 @@ test(
         },
         body: JSON.stringify({ role: "interviewer", interviewerId: owner }),
       });
+    const replace = (id: string, bearer = sign(owner)) =>
+      fetch(url + "/api/interviews/" + id + "/regenerate-invitation", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + bearer },
+        body: JSON.stringify({ replaceAdmitted: true }),
+      });
+
+    await t.test("confirmed replacement revokes every waiting tab and only permits the new guest", async () => {
+      const item = await create();
+      const interviewId = item.id;
+      const guestToken = credential();
+      const auth = { interviewId, guestToken };
+      const host = await connect({ interviewId, accessToken: sign(owner) });
+      assert.equal((await submit(item.invitationLink, { guestToken, displayName: "First" })).status, 201);
+      const tabs = await Promise.all([connect(auth), connect(auth)]);
+      assert.equal((await replace(interviewId, sign(String(new Types.ObjectId())))).status, 404);
+      assert.equal((await replace(interviewId, guestToken)).status, 401);
+      const removed = Promise.all(tabs.map(disconnectedFrom));
+      const response = await replace(interviewId);
+      assert.equal(response.status, 200);
+      const fresh = (await response.json()).data;
+      await removed;
+      assert.ok(host.connected);
+      assert.equal(fresh.invitationStatus, "pending");
+      assert.ok(fresh.invitationLink !== item.invitationLink);
+      assert.ok(Date.parse(fresh.invitationExpiresAt) > Date.now());
+      for (const key of ["guestHash", "revokedGuestHashes", "invitationTokenHash", "consumedAt",
+        "guestExpiresAt", "candidateName", "revokedGuestHash"]) assert.ok(!(key in fresh));
+      assert.equal(fresh.problemStatement, item.problemStatement);
+      assert.equal(fresh.durationMinutes, item.durationMinutes);
+      assert.equal(fresh.title, item.title);
+      assert.equal(fresh.programmingLanguage, item.programmingLanguage);
+      const row = await Interview.findById(interviewId).select("+guestHash +invitationTokenHash").orFail();
+      assert.equal(row.guestHash, undefined);
+      assert.ok(row.invitationTokenHash === hashToken(fresh.invitationLink.split("/").pop()));
+      assert.equal((await transition(interviewId, "start")).status, 409);
+      assert.equal((await join(item.invitationLink)).status, 410);
+      assert.equal((await submit(item.invitationLink, { guestToken, recover: true })).status, 410);
+      assert.equal((await submit(fresh.invitationLink, { guestToken, displayName: "Old" })).status, 410);
+      await assert.rejects(connect(auth), /denied/);
+      const next = credential();
+      assert.equal((await submit(fresh.invitationLink, { guestToken: next, displayName: "New" })).status, 201);
+      const candidate = await connect({ interviewId, guestToken: next });
+      const started = once(candidate, "interview:started");
+      assert.equal((await transition(interviewId, "start")).status, 200);
+      assert.equal((await started)[0].candidateName, "New");
+      assert.equal((await replace(interviewId)).status, 409);
+      assert.ok(candidate.connected && host.connected);
+      await assert.rejects(connect(auth), /denied/);
+      assert.equal((await transition(interviewId, "end")).status, 200);
+      assert.equal((await replace(interviewId)).status, 409);
+    });
+
+    await t.test("a handshake authorized before rotation cannot join the replacement's live room", async () => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "Waiting" });
+      // Hold this socket between the real authorization middleware and socket.join.
+      const paused = new Promise<() => void>((resolve) => {
+        rooms.use((peer, next) => {
+          if (peer.data.id === item.id && peer.data.guestHash === hashToken(guestToken))
+            resolve(next);
+          else next();
+        });
+      });
+      const stale = io(url, {
+        auth: { interviewId: item.id, guestToken }, forceNew: true,
+        reconnection: false, transports: ["websocket"],
+      });
+      sockets.push(stale);
+      const messages: string[] = [];
+      stale.onAny((event) => messages.push(event));
+      const removed = disconnectedFrom(stale);
+      const resume = await paused;
+      const response = await replace(item.id);
+      assert.equal(response.status, 200);
+      assert.equal((await join((await response.json()).data.invitationLink, "New")).status, 201);
+      assert.equal((await transition(item.id, "start")).status, 200);
+      resume();
+      await removed;
+      assert.deepEqual(messages, []);
+      assert.equal((await transition(item.id, "end")).status, 200);
+    });
+
+    await t.test("start and confirmed replacement cannot both win", async () => {
+      const item = await create();
+      const guestToken = credential();
+      await submit(item.invitationLink, { guestToken, displayName: "First" });
+      const guest = await connect({ interviewId: item.id, guestToken });
+      const removed = disconnectedFrom(guest);
+      const [start, rotation] = await Promise.all([transition(item.id, "start"), replace(item.id)]);
+      assert.deepEqual([start.status, rotation.status].sort(), [200, 409]);
+      if (start.ok) {
+        assert.ok(guest.connected);
+        assert.equal((await transition(item.id, "end")).status, 200);
+      } else {
+        await removed;
+        assert.equal((await transition(item.id, "start")).status, 409);
+      }
+    });
+
     await t.test(
       "lifecycle requires owner and valid admission, rejects expired and cancelled starts",
       async () => {
