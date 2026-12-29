@@ -11,6 +11,8 @@ export const createInterviewSchema = z.object({
 
 export type CreateInterviewInput = z.infer<typeof createInterviewSchema>;
 
+export const problemStatementSchema = createInterviewSchema.pick({ problemStatement: true }).strict();
+
 export const pageSchema = z
   .object({
     dateField: z.enum(["createdAt", "scheduledAt"]).default("createdAt"),

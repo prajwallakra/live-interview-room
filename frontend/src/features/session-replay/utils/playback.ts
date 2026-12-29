@@ -1,7 +1,7 @@
 type Operation = { retain: number } | { insert: string } | { delete: number };
 type Event = { sequence: number; elapsedMs: number; actor: "interviewer" | "candidate" } &
   ({ type: "language"; language: string } | { type: "edit"; operations: Operation[] });
-type Metadata = { title: string; startedAt?: string; language: string };
+type Metadata = { title: string; problemStatement?: string; startedAt?: string; language: string };
 export type Recording = Metadata & {
   status: "complete" | "partial";
   initialCode: string;

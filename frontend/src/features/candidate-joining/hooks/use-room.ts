@@ -43,7 +43,7 @@ export function useRoom(
         if (room.interviewId !== id || room.role !== (guest ? "candidate" : "interviewer")) return;
         setRoom({ state: "connected", socket, room });
         if (room.candidateName) onAdmission?.(room.candidateName);
-        if (room.status === "LIVE") onLifecycle?.("LIVE", room.startedAt);
+        if (room.status === "LIVE") onLifecycle?.("LIVE", room.startedAt, room.problemStatement);
       }
       socket.on("timer:sync", (sync: TimerSync) => {
         if (ended || !active || !socket.connected) return;

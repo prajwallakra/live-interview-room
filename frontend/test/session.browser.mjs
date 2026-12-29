@@ -155,6 +155,8 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
   await first.getByRole("button", { name: "Sign in", exact: true }).click();
   await dashboard(first);
   await t.test("dashboard creation, invitation replacement, cancellation and pagination", async (t) => {
+    await first.setViewportSize({ width: 1920, height: 980 });
+    assert.ok((await first.getByRole("form", { name: "Filter by date" }).boundingBox()).width > 1500);
     const start = first.getByRole("button", { name: "Create Interview", exact: true });
     await start.click();
     const dialog = first.getByRole("dialog");
@@ -166,8 +168,13 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     await dialog.getByRole("button", { name: "Copy", exact: true }).click();
     await dialog.getByText(/Link copied|Link selected/).waitFor();
     await dialog.getByText("Open Interview").click();
-    await first.getByText("The problem statement will appear when the interview starts.").waitFor();
-    assert.equal(await first.getByText("Implement a search field").count(), 0);
+    await first.getByText("Implement a search field").waitFor();
+    const question = first.getByRole("region", { name: "Problem statement" });
+    await question.getByRole("button", { name: "Edit problem statement" }).click();
+    await question.getByRole("textbox").fill("  ");
+    assert.ok(await question.getByRole("button", { name: "Save" }).isDisabled());
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await question.getByText("Implement a search field").waitFor();
     assert.equal(await Interview.countDocuments({ title: "Frontend exercise" }), 1);
     await first.setViewportSize({ width: 375, height: 820 });
     const input = first.getByLabel("Candidate invitation link");
@@ -362,7 +369,16 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       assert.ok(!(await candidate.locator("main").innerText()).includes(item.problemStatement));
       assert.equal(await candidate.locator(".monaco-editor").count(), 0);
       assert.equal(candidate.workers().length, 0);
-      assert.equal(await details.getByText(item.problemStatement, { exact: true }).count(), 0);
+      await details.getByText(item.problemStatement, { exact: true }).waitFor();
+      const edit = details.getByRole("button", { name: "Edit problem statement" });
+      await edit.click();
+      assert.ok(await start.isDisabled());
+      item.problemStatement = "Implement a queue with two stacks";
+      await details.getByRole("textbox", { name: "Problem statement" }).fill(item.problemStatement);
+      await details.getByRole("button", { name: "Save", exact: true }).click();
+      await details.getByText("Problem statement saved.").waitFor();
+      assert.equal((await Interview.findById(item.id)).problemStatement, item.problemStatement);
+      assert.equal(await candidate.getByText(item.problemStatement).count(), 0);
       assert.equal(await notes(details).count(), 0);
       const problem = candidate.getByText(item.problemStatement, { exact: true });
       await start.click();
@@ -380,28 +396,34 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
         await presence(page, "Interviewer", "Connected");
       }
       assert.equal(await candidate.getByLabel("Programming language").count(), 0);
-      await t.test("owner notes follow the problem beside the editor and stack on mobile", async () => {
+      await t.test("locked problem, editor and owner-only notes use responsive columns", async () => {
         const original = details.viewportSize();
+        const guestSize = candidate.viewportSize();
         try {
-          for (const width of [1280, 375]) {
-            await details.setViewportSize({ width, height: 820 });
-            const problem = await details.getByRole("heading", { name: "Problem statement" })
-              .locator("..").boundingBox();
-            const panel = await notes(details).boundingBox();
-            const editor = await details.getByRole("region", { name: "Shared code editor" }).boundingBox();
-            assert.equal(panel.x, problem.x);
-            assert.equal(panel.width, problem.width);
-            const gap = panel.y - problem.y - problem.height;
-            assert.ok(gap > 0 && gap <= 20, `Unexpected notes gap: ${gap}px`);
-            if (width === 1280) {
-              assert.ok(editor.x >= panel.x + panel.width && editor.y < problem.y);
-            } else {
-              assert.equal(editor.x, panel.x);
-              assert.ok(editor.y >= panel.y + panel.height);
+          for (const width of [1920, 1280, 1024, 768, 375]) {
+            for (const page of [details, candidate]) {
+              await page.setViewportSize({ width, height: 900 });
+              const problem = await page.getByRole("region", { name: "Problem statement" }).boundingBox();
+              const editor = await page.getByRole("region", { name: "Shared code editor" }).boundingBox();
+              assert.equal(await page.getByRole("button", { name: "Edit problem statement" }).count(), 0);
+              if (width >= 1024) {
+                assert.ok(editor.x >= problem.x + problem.width && editor.width > problem.width);
+                assert.equal(editor.y, problem.y);
+              } else assert.ok(editor.y >= problem.y + problem.height);
+              if (page === candidate) assert.equal(await notes(page).count(), 0);
+              else {
+                const panel = await notes(page).boundingBox();
+                if (width >= 1280) {
+                  assert.ok(panel.x >= editor.x + editor.width && editor.width > panel.width);
+                  assert.equal(panel.y, editor.y);
+                } else assert.ok(panel.y >= editor.y + editor.height);
+              }
+              assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
             }
           }
         } finally {
           await details.setViewportSize(original);
+          await candidate.setViewportSize(guestSize);
         }
       });
       await t.test("live creation respects Retry-After and reuses its UUID", async () => {
@@ -802,6 +824,11 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
         await savedNotes(details);
         await details.unroute("**/notes/*");
       });
+      await details.getByText(item.problemStatement, { exact: true }).waitFor();
+      assert.equal(await edit.count(), 0);
+      const endedProblem = await details.getByRole("region", { name: "Problem statement" }).boundingBox();
+      const endedNotes = await notes(details).boundingBox();
+      assert.ok(endedNotes.x >= endedProblem.x + endedProblem.width);
       assert.equal(await problem.count(), 0);
       assert.equal(await candidate.locator(".monaco-editor").count(), 0);
       await details.getByRole("link", { name: "View replay" }).waitFor();
@@ -1002,6 +1029,11 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
           const last = timeline(data)(data.durationMs);
           assert.equal(last.code, restored.getText("code").toString());
           assert.equal(last.language, final.programmingLanguage);
+          await tab.getByText(item.problemStatement, { exact: true }).waitFor();
+          assert.equal(await tab.getByRole("button", { name: "Edit problem statement" }).count(), 0);
+          const replayProblem = await tab.getByRole("region", { name: "Problem statement" }).boundingBox();
+          const replayNotes = await notes(tab).boundingBox();
+          assert.ok(replayProblem.y >= replayNotes.y + replayNotes.height);
           const slider = tab.getByRole("slider");
           await tab.locator(".monaco-editor .view-lines").waitFor();
           for (const rate of [2, 4, 1]) {

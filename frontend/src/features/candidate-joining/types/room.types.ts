@@ -12,7 +12,7 @@ export type RoomSnapshot = {
   | { status: "NOT_STARTED" }
   | { status: "LIVE"; startedAt: string; problemStatement: string; programmingLanguage: string }
 );
-export type LifecycleListener = (status: "LIVE" | "ENDED", at: string) => void;
+export type LifecycleListener = (status: "LIVE" | "ENDED", at: string, problemStatement?: string) => void;
 export type WorkspaceState = {
   language: string;
   interviewer: boolean;

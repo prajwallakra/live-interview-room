@@ -21,7 +21,7 @@ export function InterviewDetailsPage({ id }: { id: string }) {
   return (
     <main className="min-h-dvh bg-slate-50">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
+        <div className="mx-auto flex max-w-[1920px] flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
           <Brand />
           <Link
             className="text-link flex items-center gap-2 rounded-lg bg-blue-50 px-3 py-2 hover:bg-blue-100"
@@ -31,7 +31,7 @@ export function InterviewDetailsPage({ id }: { id: string }) {
           </Link>
         </div>
       </header>
-      <section className="mx-auto max-w-6xl px-4 py-6 sm:px-8 sm:py-9">
+      <section className="mx-auto max-w-[1920px] px-4 py-6 sm:px-8 sm:py-6">
         <InterviewDetails key={`${profile.id}:${id}`} id={id} />
       </section>
     </main>

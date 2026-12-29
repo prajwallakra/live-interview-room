@@ -13,6 +13,7 @@ import { InterviewStatus, ReplayLink, invitations } from "./interview-status";
 const labels = { all: "All", notStarted: "Not Started", live: "Live", ended: "Ended" };
 
 function InterviewCard({ item, onDelete }: { item: Interview; onDelete: () => void }) {
+  const action = item.status === "ENDED" || item.status === "CANCELLED" ? "View details" : "Open Interview";
   return (
     <li className="flex flex-wrap items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-[0_2px_4px_#14204005] transition hover:border-blue-200 sm:p-6">
       <span className="hidden size-12 place-items-center rounded-xl bg-indigo-50 text-indigo-600 md:grid">
@@ -56,13 +57,13 @@ function InterviewCard({ item, onDelete }: { item: Interview; onDelete: () => vo
           </span>
         </div>
       </div>
-      <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto">
-        {item.status === "ENDED" && <ReplayLink id={item.id} />}
+      <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+        {item.status === "ENDED" && <ReplayLink id={item.id} compact />}
         <Link
-          className="flex items-center justify-center gap-2 rounded-lg border border-slate-200 px-4 py-2.5 text-sm font-semibold text-blue-700 hover:bg-blue-50"
+          aria-label={action} title={action}
+          className="grid size-10 place-items-center rounded-xl border border-slate-200 text-blue-700 hover:bg-blue-50"
           href={`/interviews/${item.id}`}
         >
-          {item.status === "ENDED" || item.status === "CANCELLED" ? "View details" : "Open Interview"}
           <Icon name="arrow" />
         </Link>
         {item.status !== "LIVE" && (

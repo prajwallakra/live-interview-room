@@ -151,7 +151,7 @@ export default function CollaborativeEditor({ language, socket }: { language: st
           Sync failed. Copy any unsent edits before hiding and reopening the editor.
         </p>
       )}
-      <div ref={container} className="h-[clamp(320px,50vh,620px)] w-full" />
+      <div ref={container} className="h-[clamp(340px,55dvh,840px)] lg:h-[clamp(360px,calc(100dvh-390px),1080px)] w-full" />
       <div className="border-t border-white/10 px-5 py-2 text-right text-xs text-slate-400">
         {length} characters
       </div>

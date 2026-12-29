@@ -12,7 +12,8 @@ import { MAX_NOTE_LENGTH } from "../utils/notes";
 
 const primary = "inline-flex items-center gap-1 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50";
 const link = "text-sm font-semibold text-blue-700 hover:underline disabled:opacity-50";
-const danger = "text-sm font-semibold text-rose-700 hover:underline disabled:opacity-50";
+const actionIcon = "grid size-9 place-items-center rounded-lg disabled:opacity-50";
+const danger = actionIcon + " text-rose-700 hover:bg-rose-50";
 
 function timestamp(entry: TimelineEntry) {
   if (entry.phase === "ended") return "After interview";
@@ -113,7 +114,7 @@ function EntryEditor({ queue, ended, selection, close }: {
       <NoteField editing value={notes.draft} change={notes.edit} disabled={deleting} blur={notes.flush} />
       <div className="mt-2 flex items-center justify-between gap-2">
         <button className={danger} disabled={deleting || action === "conflict" || action === "checking"}
-          data-delete-notes onClick={() => { notes.pauseForDelete(); setConfirming(true); }}>Delete note</button>
+          aria-label="Delete note" title="Delete note" data-delete-notes onClick={() => { notes.pauseForDelete(); setConfirming(true); }}><Icon name="trash" /></button>
         <button className={primary} disabled={busy || dirty || action !== "idle"} onClick={() => close(selection.entry.id)}>Done</button>
       </div>
       {confirming && (
@@ -162,7 +163,7 @@ export function PrivateNotesPanel({ interviewId, ended }: { interviewId: string;
 
   return (
     <section aria-labelledby="private-notes-heading"
-      className={`min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${ended ? "mt-5 sm:p-6" : "lg:col-start-1"}`}>
+      className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
       <div className="flex items-center gap-3">
         <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-indigo-50 text-indigo-700">
           <Icon name="lock" />
@@ -190,8 +191,8 @@ export function PrivateNotesPanel({ interviewId, ended }: { interviewId: string;
                 <>
                   <p className="my-2 text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-slate-800">{entry.content || "Empty note"}</p>
                   <div className="flex gap-4">
-                    <button className={link} onClick={() => choose(entry, false)}>Edit</button>
-                    <button className={danger} onClick={() => choose(entry, true)}>Delete</button>
+                    <button className={actionIcon + " text-blue-700 hover:bg-blue-50"} aria-label="Edit" title="Edit note" onClick={() => choose(entry, false)}><Icon name="pencil" /></button>
+                    <button className={danger} aria-label="Delete" title="Delete note" onClick={() => choose(entry, true)}><Icon name="trash" /></button>
                   </div>
                 </>
               )}

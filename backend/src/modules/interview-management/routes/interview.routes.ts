@@ -7,6 +7,7 @@ import {
   cancel,
   create,
   detail,
+  editProblemStatement,
   invite,
   lifecycle,
   list,
@@ -29,6 +30,7 @@ router.get("/:id", detail);
 router.delete("/:id", remove);
 router.post("/:id/send-invitation", invite);
 router.post("/:id/regenerate-invitation", regenerate);
+router.patch("/:id/problem-statement", editProblemStatement);
 router.patch("/:id/start", lifecycle("start"));
 router.patch("/:id/end", lifecycle("end"));
 router.patch("/:id/cancel", cancel);

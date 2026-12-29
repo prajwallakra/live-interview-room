@@ -34,5 +34,5 @@ export default function ReplayEditor({ code, language }: { code: string; languag
     model.setValue(code);
     instance.revealLineInCenterIfOutsideViewport(model.getPositionAt(offset).lineNumber);
   }, [code]);
-  return <div ref={container} className="h-[clamp(320px,54dvh,720px)] w-full" />;
+  return <div ref={container} className="h-[clamp(340px,58dvh,900px)] lg:h-[clamp(420px,calc(100dvh-375px),1120px)] w-full" />;
 }

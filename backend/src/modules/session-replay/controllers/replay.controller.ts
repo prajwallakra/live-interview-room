@@ -8,12 +8,12 @@ export async function replay(req: Request, res: Response) {
   if (!req.authUserId || typeof id !== "string" || !/^[a-f\d]{24}$/i.test(id)) return missing();
   try {
     const row = await Interview.findOne({ _id: id, interviewerId: req.authUserId, deletedAt: { $exists: false } })
-      .select("title status startedAt endedAt durationMinutes programmingLanguage +replayData +snapshotRevision")
+      .select("title problemStatement status startedAt endedAt durationMinutes programmingLanguage +replayData +snapshotRevision")
       .readConcern("majority");
     if (!row) return missing();
     if (row.status !== "ended")
       return res.status(409).json({ success: false, message: "Replay is available after the interview ends." });
-    const meta = { title: row.title, startedAt: row.startedAt, language: row.programmingLanguage };
+    const meta = { title: row.title, problemStatement: row.problemStatement, startedAt: row.startedAt, language: row.programmingLanguage };
     if (!row.replayData)
       return res.json({ success: true, data: { ...meta, status: "unavailable" } });
     try {

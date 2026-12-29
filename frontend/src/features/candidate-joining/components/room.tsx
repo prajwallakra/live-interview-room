@@ -46,16 +46,16 @@ export function Room({
     if (!guest) return workspace;
     return (
       <main className="min-h-dvh bg-slate-50">
-        <header className="border-b border-slate-200 bg-white px-[5vw] py-6">
-          <Brand />
+        <header className="border-b border-slate-200 bg-white">
+          <div className="mx-auto max-w-[1920px] px-4 py-4 sm:px-8"><Brand /></div>
         </header>
-        <div className="mx-auto max-w-6xl px-4 py-9 sm:px-8 sm:py-12">{workspace}</div>
+        <div className="mx-auto max-w-[1920px] px-4 py-6 sm:px-8">{workspace}</div>
       </main>
     );
   }
   if (guest) return <WaitingRoom room={room} />;
   return (
-    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+    <div className="col-span-full mb-5 flex flex-wrap items-center justify-between gap-3">
       <p className="text-sm font-medium text-slate-600" role="status">
         {room.state === "connected"
           ? "Connected as interviewer."

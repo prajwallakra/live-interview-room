@@ -9,6 +9,7 @@ import { z } from "zod";
 
 import {
   transitionInterview,
+  updateProblemStatement,
   cancelInterview,
   createInterview,
   deleteInterview,
@@ -20,6 +21,7 @@ import {
 } from "../services/interview.service.js";
 import {
   createInterviewSchema,
+  problemStatementSchema,
   pageSchema,
   invitationSchema,
 } from "../validators/interview.validation.js";
@@ -71,6 +73,21 @@ export const create = async (req: Request, res: Response): Promise<void> => {
     sendServiceError(res, error);
   }
 };
+
+export async function editProblemStatement(req: Request, res: Response) {
+  const owner = authenticatedOwnerId(req, res);
+  if (!owner) return;
+  const id = req.params.id;
+  if (typeof id !== "string" || !validId(id)) return sendServiceError(res, new InterviewNotFoundError());
+  const input = problemStatementSchema.safeParse(req.body);
+  if (!input.success) return sendValidationError(res, input.error);
+  try {
+    const data = await updateProblemStatement(owner, id, input.data.problemStatement);
+    res.set("Cache-Control", "private, no-store").json({ success: true, data });
+  } catch (error) {
+    sendServiceError(res, error);
+  }
+}
 
 export const list = async (req: Request, res: Response): Promise<void> => {
   const ownerId = authenticatedOwnerId(req, res);

@@ -64,6 +64,11 @@ export const interviewApi = {
     }
     return request<InterviewPage>("?" + query, { signal });
   },
+  updateProblem: (id: string, problemStatement: string) =>
+    request<{ problemStatement: string }>(`/${encodeURIComponent(id)}/problem-statement`, {
+      method: "PATCH",
+      body: JSON.stringify({ problemStatement }),
+    }),
   remove: (id: string) => request<{ id: string }>("/" + encodeURIComponent(id), { method: "DELETE" }),
   invite: (id: string, email: string, token: string) =>
     request<{ sent: boolean }>(`/${encodeURIComponent(id)}/send-invitation`, {

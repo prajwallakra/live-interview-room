@@ -177,6 +177,19 @@ export const getInterview = async (
   return toView(interview);
 };
 
+export async function updateProblemStatement(interviewerId: string, id: string, problemStatement: string) {
+  const owner = { _id: id, interviewerId, deletedAt: { $exists: false } };
+  // Check the lifecycle in the write itself so a concurrent start locks the question.
+  const updated = await Interview.findOneAndUpdate(
+    { ...owner, status: "scheduled", startedAt: { $exists: false }, endedAt: { $exists: false } },
+    { $set: { problemStatement } },
+    { returnDocument: "after", runValidators: true },
+  ).select("problemStatement");
+  if (updated) return { problemStatement: updated.problemStatement };
+  if (!(await Interview.exists(owner))) throw new InterviewNotFoundError();
+  throw new InterviewConflictError("The problem statement is locked. Only upcoming interviews can be edited.");
+}
+
 export const cancelInterview = async (
   interviewerId: string,
   interviewId: string,

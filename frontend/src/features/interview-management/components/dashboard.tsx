@@ -14,7 +14,7 @@ export function Dashboard() {
   return (
     <main className="min-h-dvh bg-[#f6f8fc]">
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-5 sm:px-8">
+        <div className="mx-auto flex max-w-[1720px] items-center justify-between px-4 py-5 sm:px-8">
           <Brand />
           {profile && (
             <details className="relative">
@@ -47,7 +47,7 @@ export function Dashboard() {
           )}
         </div>
       </header>
-      <section className="mx-auto max-w-6xl px-4 py-9 sm:px-8 sm:py-14">
+      <section className="mx-auto max-w-[1720px] px-4 py-9 sm:px-8 sm:py-10">
         {failed ? (
           <p role="alert">
             Couldn’t load your profile.{" "}
@@ -64,7 +64,7 @@ export function Dashboard() {
                 <h1>Dashboard</h1>
                 <p className="mt-2 text-slate-600">Manage your interviews and candidate invitations.</p>
               </div>
-              <button className="primary w-full px-5 sm:w-auto" onClick={() => setCreating(true)}>
+              <button className="primary mt-0! w-full px-5 sm:w-auto" onClick={() => setCreating(true)}>
                 <Icon name="plus" />
                 Create Interview
               </button>

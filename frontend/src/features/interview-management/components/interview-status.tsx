@@ -1,3 +1,4 @@
+import { Icon } from "@/shared/components/icon";
 import Link from "next/link";
 import type { Interview } from "../types/interview.types";
 const statuses = {
@@ -17,14 +18,13 @@ export function InterviewStatus({ status }: { status: Interview["status"] }) {
     </span>
   );
 }
-export function ReplayLink({ id }: { id: string }) {
+export function ReplayLink({ id, compact = false }: { id: string; compact?: boolean }) {
   return (
     <Link href={`/interviews/${id}/replay`} prefetch={false}
-      className="inline-flex items-center gap-2 rounded-xl bg-indigo-50 px-4 py-2.5 text-sm font-semibold text-indigo-700 hover:bg-indigo-100">
-      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-        <path d="M3 1L15 8 3 15Z" fill="currentColor" />
-      </svg>
-      View replay
+      title="View replay" aria-label="View replay"
+      className={`inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-50 text-sm font-semibold text-indigo-700 hover:bg-indigo-100 ${compact ? "size-10" : "px-4 py-2.5"}`}>
+      <Icon name="play" />
+      {!compact && "View replay"}
     </Link>
   );
 }

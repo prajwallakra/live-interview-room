@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/features/authentication/hooks/use-auth";
+import { ProblemStatement } from "@/features/interview-management/components/problem-statement";
 import { request, InterviewApiError } from "@/features/interview-management/services/interview.api";
 import { PrivateNotesPanel } from "@/features/private-notes/components/private-notes-panel";
 import { Brand } from "@/shared/components/brand";
@@ -33,7 +34,7 @@ function RecordingView({ id }: { id: string }) {
   </div>;
   if (!data) return <p className="rounded-2xl bg-white p-8" role="status">Loading replay…</p>;
   return <>
-    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold uppercase tracking-widest text-indigo-700">Session replay</span>
@@ -46,12 +47,15 @@ function RecordingView({ id }: { id: string }) {
         <Icon name="calendar" />{new Date(data.startedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
       </time>}
     </div>
-    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(320px,30%)]">
+    <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(340px,29%)]">
       {data.status === "unavailable" ? <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
         <h2 className="font-semibold">Replay unavailable</h2>
         <p className="mt-2 text-sm text-slate-600">No recording exists for this interview.</p>
       </div> : <ReplayPlayer data={data} />}
-      <aside className="min-w-0 [&>section]:mt-0"><PrivateNotesPanel interviewId={id} ended /></aside>
+      <aside className="grid min-w-0 gap-5">
+        <PrivateNotesPanel interviewId={id} ended />
+        <ProblemStatement text={data.problemStatement} />
+      </aside>
     </div>
   </>;
 }
@@ -60,14 +64,14 @@ export function ReplayPage({ id }: { id: string }) {
   const { profile, failed } = useAuth();
   return <main className="min-h-dvh bg-slate-50">
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
+      <div className="mx-auto flex max-w-[1920px] flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
         <Brand />
         <Link href={`/interviews/${encodeURIComponent(id)}`} className="text-link flex items-center gap-2">
           <Icon name="back" />Interview details
         </Link>
       </div>
     </header>
-    <div className="mx-auto max-w-[1440px] px-4 py-7 sm:px-8">
+    <div className="mx-auto max-w-[1920px] px-4 py-5 sm:px-8">
       {failed ? <p role="alert">Could not verify your account. Please reload.</p> :
         profile ? <RecordingView key={profile.id + id} id={id} /> : <p role="status">Checking your session…</p>}
     </div>
