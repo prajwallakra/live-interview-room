@@ -105,6 +105,8 @@ export class LiveDocument {
       if (
         !(item instanceof Y.Item) ||
         !(item.content instanceof Y.ContentString) ||
+        // Monaco normalizes incoming line breaks. Require one shared LF offset space.
+        item.content.str.includes("\r") ||
         item.parentSub !== null ||
         (item.parent !== null && String(item.parent) !== "code") ||
         !item.length ||

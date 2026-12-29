@@ -248,6 +248,86 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
     assert.equal(await first.getByRole("heading", { name: "Frontend exercise" }).count(), 0);
     await first.setViewportSize({ width: 1280, height: 820 });
   });
+  await t.test("Windows and Linux Monaco offsets agree across multiline edits, saves and refresh", async (t) => {
+    const item = await create(owner._id);
+    const secret = randomBytes(32).toString("base64url");
+    await backend("./dist/modules/candidate-joining/services/admission.js").reserveCandidate(
+      item.invitationLink.split("/").pop(), "Guest", undefined, secret,
+    );
+    await backend("./dist/modules/interview-management/services/interview.service.js")
+      .transitionInterview(String(owner._id), item.id, "start");
+    // Simulate a pre-fix live snapshot with both Windows and Unix newlines.
+    const Y = backend("yjs");
+    const old = new Y.Doc();
+    old.getText("code").insert(0, "old\r\nWindows\ncontent");
+    await Interview.collection.updateOne({ _id: new mongoose.Types.ObjectId(item.id) }, {
+      $set: { codeSnapshot: Buffer.from(Y.encodeStateAsUpdate(old)), snapshotRevision: 1, snapshotSavedAt: new Date() },
+      $unset: { replayData: 1 },
+    });
+    old.destroy();
+    // Standalone Monaco selects its default line ending from the user agent.
+    const visitor = await browser.newContext({
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+    });
+    await routeTestServer(visitor);
+    await visitor.addInitScript(([id, token]) => sessionStorage.setItem("interview.guest." + id, token),
+      [item.id, secret]);
+    const a = await open(origin + "/interviews/" + item.id);
+    const b = await visitor.newPage();
+    t.after(async () => {
+      await visitor.close();
+      await a.close();
+    });
+    await b.goto(origin + "/room/" + item.id);
+    const ready = (page) => page.getByText("Editing live", { exact: true }).waitFor();
+    await Promise.all([ready(a), ready(b)]);
+    const live = await backend("./dist/modules/live-collaboration/sockets/document.socket.js")
+      .openDocument(rooms, item.id);
+    const focus = (page) => page.locator(".monaco-editor .view-lines").click({ position: { x: 8, y: 8 } });
+    async function agree(code) {
+      // Short, fully visible lines. Compare actual rendered positions as well as Y.Text length.
+      for (const page of [a, b]) {
+        await page.getByText(code.length + " characters", { exact: true }).waitFor();
+        await page.waitForFunction((expected) =>
+          Array.from(document.querySelectorAll(".monaco-editor .view-line"))
+            .sort((x, y) => x.offsetTop - y.offsetTop)
+            .map((line) => line.textContent).join("\n") === expected, code, { timeout: 5000 });
+      }
+      assert.equal(live.document.code(), code);
+    }
+    await agree("old\nWindows\ncontent");
+    await focus(a);
+    await a.keyboard.press("Control+a");
+    await a.keyboard.insertText("first\nsecond\nthird");
+    await agree("first\nsecond\nthird");
+    await focus(b);
+    await b.keyboard.press("Control+End");
+    await b.keyboard.insertText("!\r\nfourth");
+    await agree("first\nsecond\nthird!\nfourth");
+    await a.getByLabel("Programming language").selectOption("C++");
+    await b.getByText("C++", { exact: true }).waitFor();
+    await focus(a);
+    await a.keyboard.press("Control+Home");
+    await b.keyboard.press("Control+End");
+    const saving = live.writer.flush();
+    await Promise.all([a.keyboard.type("ABC"), b.keyboard.type("XYZ")]);
+    const code = "ABCfirst\nsecond\nthird!\nfourthXYZ";
+    await agree(code);
+    await saving;
+    await b.keyboard.press("Backspace");
+    await agree(code.slice(0, -1));
+    await b.getByRole("button", { name: "Undo", exact: true }).click();
+    await b.getByRole("button", { name: "Redo", exact: true }).click();
+    await agree(code.slice(0, -1));
+    await live.writer.flush();
+    const stored = await backend("./dist/modules/live-collaboration/services/snapshots.js").loadDocument(item.id);
+    assert.equal(stored.document.code(), code.slice(0, -1));
+    assert.equal(stored.language, "C++");
+    stored.document.destroy();
+    await b.reload();
+    await ready(b);
+    await agree(code.slice(0, -1));
+  });
   const saved = await session(first);
   assert.ok(saved);
   const host = await open(own.invitationLink);

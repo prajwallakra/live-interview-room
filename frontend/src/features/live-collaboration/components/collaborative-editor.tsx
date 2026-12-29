@@ -41,6 +41,8 @@ export default function CollaborativeEditor({ language, socket }: { language: st
     const frame = requestAnimationFrame(() => {
       try {
         const model = monaco.editor.createModel(text.toString(), mode.current);
+        // y-monaco uses Monaco offsets directly as Y.Text offsets, including newlines.
+        model.setEOL(monaco.editor.EndOfLineSequence.LF);
         modelRef.current = model;
         resources.push(model);
         const editor = monaco.editor.create(container.current!, {
@@ -57,13 +59,39 @@ export default function CollaborativeEditor({ language, socket }: { language: st
           tabSize: 2,
         });
         resources.push(editor);
-        const binding = new MonacoBinding(text, model, new Set([editor]));
-        resources.push({ dispose: () => binding.destroy() });
-        const undo = new Y.UndoManager(text, { trackedOrigins: new Set([binding]) });
-        history.current = undo;
-        resources.push({ dispose: () => undo.destroy() });
         let writable = false;
         const unbind = bindDocument(socket, doc, (state) => {
+          if (!history.current && (state === "ready" || state === "paused" || state === "ending")) {
+            // Old Windows sessions can contain CRLF alongside LF. Delete only
+            // the extra CRs through normal authorized Yjs updates before binding.
+            const code = text.toString();
+            if (code.includes("\r")) {
+              if (state !== "ready") {
+                model.setValue(code.replace(/\r\n/g, "\n"));
+                setSync(state);
+                return;
+              }
+              if (/\r(?!\n)/.test(code)) {
+                setFailed(true);
+                return;
+              }
+              // Remove the same Yjs IDs idempotently even if both peers reconnect.
+              const offsets = Array.from(code.matchAll(/\r/g), (match) => match.index);
+              while (offsets.length) {
+                const batch = offsets.splice(-1024).reverse();
+                doc.transact(() => {
+                  for (const offset of batch) text.delete(offset, 1);
+                });
+              }
+            }
+            // Seed via an edit so even a single-line document retains LF on Windows.
+            model.applyEdits([{ range: model.getFullModelRange(), text: text.toString() }]);
+            const binding = new MonacoBinding(text, model, new Set([editor]));
+            resources.push({ dispose: () => binding.destroy() });
+            const undo = new Y.UndoManager(text, { trackedOrigins: new Set([binding]) });
+            history.current = undo;
+            resources.push({ dispose: () => undo.destroy() });
+          }
           if (writable !== (state === "ready")) {
             writable = state === "ready";
             editor.updateOptions({ readOnly: !writable });
@@ -79,7 +107,7 @@ export default function CollaborativeEditor({ language, socket }: { language: st
             label: "Undo edit",
             keybindings: [CtrlCmd | monaco.KeyCode.KeyZ],
             run: () => {
-              if (writable) undo.undo();
+              if (writable) history.current?.undo();
             },
           }),
         );
@@ -89,7 +117,7 @@ export default function CollaborativeEditor({ language, socket }: { language: st
             label: "Redo edit",
             keybindings: [CtrlCmd | Shift | monaco.KeyCode.KeyZ, CtrlCmd | monaco.KeyCode.KeyY],
             run: () => {
-              if (writable) undo.redo();
+              if (writable) history.current?.redo();
             },
           }),
         );

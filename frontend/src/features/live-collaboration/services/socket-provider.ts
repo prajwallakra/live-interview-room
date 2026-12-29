@@ -1,5 +1,6 @@
 import { permitsEditing, type TimerSync } from "@/features/interview-timer/types/timer.types";
 import type { Socket } from "socket.io-client";
+import { updateQueue } from "./update-queue";
 import * as Y from "yjs";
 
 export type SyncState = "connecting" | "ready" | "paused" | "rejected" | "ending" | "failed";
@@ -19,6 +20,7 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
   function fail() {
     if (!active) return;
     active = false;
+    queue.stop();
     report("failed");
   }
   function receive({ update }: { update: ArrayBuffer | Uint8Array }) {
@@ -29,9 +31,8 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
       fail();
     }
   }
-  function send(update: Uint8Array, origin: unknown) {
-    if (origin === remote || !current() || !ready) return;
-    if (update.byteLength > 65536) return fail();
+  const queue = updateQueue((update, done) => {
+    if (!current()) return;
     socket
       .timeout(10000)
       .emit("doc:update", { update }, (error: Error | null, result: { ok: boolean; error?: string }) => {
@@ -40,9 +41,14 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
           // An optimistic edit lost a race with a freeze. Its Yjs IDs must never
           // become dependencies of a later edit. Rebind to the server copy.
           active = false;
+          queue.stop();
           report("rejected");
-        } else if (error || !result?.ok) fail();
+        } else if (!error && result?.error === "rate_limited") done("limited");
+        else done(!error && result?.ok ? "accepted" : "failed");
       });
+  }, fail);
+  function send(update: Uint8Array, origin: unknown) {
+    if (origin !== remote && current() && ready) queue.push(update);
   }
   function ending(frozen: boolean) {
     if (current() && ready && frozen) report("ending");
@@ -74,6 +80,7 @@ export function bindDocument(socket: Socket, doc: Y.Doc, status: (state: SyncSta
   } else fail();
   return () => {
     active = false;
+    queue.stop();
     doc.off("update", send);
     socket.off("doc:update", receive);
     socket.off("timer:sync", timer);
