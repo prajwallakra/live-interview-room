@@ -79,7 +79,7 @@ different document contents.
 
 ### What fixed it
 
-The synchronization process was changed so that:
+The synchronization ((action === "sync")) process was changed so that:
 
 -   Only one update is sent at a time.
 -   New changes are combined while the current update is waiting.
@@ -115,7 +115,7 @@ I tested three situations:
 ### What fixed it
 
 When the result of the ending operation is unclear, the editor stays
-locked until the application checks the actual interview status or
+locked (setEnding(io, id, "saving")) until the application checks the actual interview status or
 safely retries the operation.
 
 If the database definitely rejects the update, editing can be enabled
