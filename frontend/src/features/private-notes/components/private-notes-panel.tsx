@@ -132,7 +132,33 @@ function EntryEditor({ queue, ended, selection, close }: {
   );
 }
 
-export function PrivateNotesPanel({ interviewId, ended }: { interviewId: string; ended: boolean }) {
+export function PrivateNotesPanel({ interviewId, ended, onTimestamp }: {
+  interviewId: string;
+  ended: boolean;
+  onTimestamp?: (remainingMs: number) => string | undefined;
+}) {
+  const [feedback, setFeedback] = useState<{ id: string; message: string }>();
+  const badge = "inline-block rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 tabular-nums";
+
+  function noteTime(entry: TimelineEntry) {
+    const remaining = entry.remainingMs;
+    if (!onTimestamp || entry.phase === "legacy" || (entry.phase === "live" && remaining === null))
+      return <span className={badge}>{timestamp(entry)}</span>;
+    const after = entry.phase === "ended";
+    return (
+      <button type="button" className={badge + " text-left hover:bg-indigo-100 hover:underline"}
+        title={after ? "About this timestamp" : "Pause and jump to this note"}
+        onClick={() => {
+          const message = after || remaining === null
+            ? "This note was added after the interview ended."
+            : onTimestamp(remaining);
+          setFeedback(message ? { id: entry.id, message } : undefined);
+        }}>
+        {timestamp(entry)}
+      </button>
+    );
+  }
+
   const notes = useTimeline(interviewId, ended);
   const { loaded, status, draft } = notes;
   const timeline = loaded?.timeline;
@@ -182,20 +208,25 @@ export function PrivateNotesPanel({ interviewId, ended }: { interviewId: string;
           {rows.map(entry => (
             <li key={entry.id} className="relative border-l border-slate-200 pb-4 pl-4 last:pb-1">
               <span className="absolute top-2 -left-1 size-2 rounded-full bg-indigo-600 ring-4 ring-white" />
-              <span className="inline-block rounded-md bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-800 tabular-nums">
-                {timestamp(entry)}
-              </span>
-              {editors[entry.id] ? (
-                <EntryEditor queue={loaded.session} ended={ended} selection={editors[entry.id]!} close={close} />
-              ) : (
-                <>
-                  <p className="my-2 text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-slate-800">{entry.content || "Empty note"}</p>
-                  <div className="flex gap-4">
+              <div className={onTimestamp && !editors[entry.id] ? "grid grid-cols-[minmax(0,1fr)_auto] gap-2" : undefined}>
+                <div className="min-w-0">
+                  {noteTime(entry)}
+                  {feedback?.id === entry.id && (
+                    <p role="status" className="mt-1 text-xs leading-5 text-slate-600">{feedback.message}</p>
+                  )}
+                  {editors[entry.id] ? (
+                    <EntryEditor queue={loaded.session} ended={ended} selection={editors[entry.id]!} close={close} />
+                  ) : (
+                    <p className="my-2 text-sm leading-6 whitespace-pre-wrap wrap-anywhere text-slate-800">{entry.content || "Empty note"}</p>
+                  )}
+                </div>
+                {!editors[entry.id] && (
+                  <div className={onTimestamp ? "flex flex-col items-center gap-1" : "flex gap-4"}>
                     <button className={actionIcon + " text-blue-700 hover:bg-blue-50"} aria-label="Edit" title="Edit note" onClick={() => choose(entry, false)}><Icon name="pencil" /></button>
                     <button className={danger} aria-label="Delete" title="Delete note" onClick={() => choose(entry, true)}><Icon name="trash" /></button>
                   </div>
-                </>
-              )}
+                )}
+              </div>
             </li>
           ))}
         </ol>

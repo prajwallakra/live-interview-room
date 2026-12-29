@@ -58,3 +58,17 @@ export function timeline({ initialCode, initialLanguage, events }: Recording) {
 export function position(start: number, delta: number, speed: number, limit: number) {
   return Math.min(limit, Math.max(0, start + delta * speed));
 }
+
+export function playbackLimit(data: Recording) {
+  return data.status === "partial"
+    ? Math.min(data.durationMs, data.events.at(-1)?.elapsedMs ?? 0)
+    : data.durationMs;
+}
+
+export function notePosition(interviewDurationMs: number, remainingMs: number, limit: number) {
+  const elapsed = interviewDurationMs - remainingMs;
+  if (!Number.isSafeInteger(interviewDurationMs) || interviewDurationMs <= 0 ||
+      !Number.isSafeInteger(remainingMs) || remainingMs < 0 || elapsed < 0 ||
+      !Number.isSafeInteger(limit) || elapsed > limit) return null;
+  return elapsed;
+}

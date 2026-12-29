@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/features/authentication/hooks/use-auth";
 import { ProblemStatement } from "@/features/interview-management/components/problem-statement";
@@ -8,16 +8,22 @@ import { request, InterviewApiError } from "@/features/interview-management/serv
 import { PrivateNotesPanel } from "@/features/private-notes/components/private-notes-panel";
 import { Brand } from "@/shared/components/brand";
 import { Icon } from "@/shared/components/icon";
-import type { Replay } from "../utils/playback";
-import { ReplayPlayer } from "./replay-player";
+import { notePosition, playbackLimit, type Replay } from "../utils/playback";
+import { ReplayPlayer, type ReplayControls } from "./replay-player";
 
 function RecordingView({ id }: { id: string }) {
+  const player = useRef<ReplayControls>(null);
+  const [duration, setDuration] = useState<number | null>();
   const [data, setData] = useState<Replay>();
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
+    // The replay may end early. Notes use the original countdown duration.
+    request<{ durationMinutes: number }>(`/${encodeURIComponent(id)}`, { signal: controller.signal })
+      .then(info => { if (!controller.signal.aborted) setDuration(info.durationMinutes * 60_000); })
+      .catch(() => { if (!controller.signal.aborted) setDuration(null); });
     request<Replay>(`/${encodeURIComponent(id)}/replay`, { signal: controller.signal })
       .then(data => { if (!controller.signal.aborted) setData(data); })
       .catch(err => {
@@ -51,9 +57,16 @@ function RecordingView({ id }: { id: string }) {
       {data.status === "unavailable" ? <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center">
         <h2 className="font-semibold">Replay unavailable</h2>
         <p className="mt-2 text-sm text-slate-600">No recording exists for this interview.</p>
-      </div> : <ReplayPlayer data={data} />}
+      </div> : <ReplayPlayer ref={player} data={data} />}
       <aside className="grid min-w-0 gap-5">
-        <PrivateNotesPanel interviewId={id} ended />
+        <PrivateNotesPanel interviewId={id} ended onTimestamp={remaining => {
+          if (data.status === "unavailable" || !player.current) return "Replay unavailable.";
+          if (duration === undefined) return "Loading interview duration. Try again in a moment.";
+          if (duration === null) return "Could not load interview duration. Reload to retry.";
+          const target = notePosition(duration, remaining, playbackLimit(data));
+          if (target === null) return "This note falls outside the available recording.";
+          player.current.seekPaused(target);
+        }} />
         <ProblemStatement text={data.problemStatement} />
       </aside>
     </div>

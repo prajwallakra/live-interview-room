@@ -1,10 +1,10 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useState, type Ref } from "react";
 import { Icon } from "@/shared/components/icon";
 import { formatCountdown } from "@/features/interview-timer/utils/countdown";
-import { timeline, position, type Recording } from "../utils/playback";
+import { timeline, position, playbackLimit, type Recording } from "../utils/playback";
 
 const Editor = dynamic(() => import("./replay-editor"), {
   ssr: false,
@@ -16,12 +16,14 @@ const Editor = dynamic(() => import("./replay-editor"), {
 const control = "grid size-10 place-items-center rounded-full text-sm font-semibold hover:bg-white/10";
 const time = (ms: number) => formatCountdown(Math.floor(ms / 1000) * 1000);
 
-export function ReplayPlayer({ data }: { data: Recording }) {
+export type ReplayControls = { seekPaused: (ms: number) => void };
+
+export function ReplayPlayer({ data, ref }: { data: Recording; ref: Ref<ReplayControls> }) {
   const [ms, setMs] = useState(0);
   const [speed, setSpeed] = useState(1);
   const [anchor, setAnchor] = useState<{ at: number; from: number } | null>(null);
   const last = data.events.at(-1);
-  const limit = data.status === "partial" ? last?.elapsedMs ?? 0 : data.durationMs;
+  const limit = playbackLimit(data);
   const at = useMemo(() => timeline(data), [data]);
   const frame = at(ms);
   const actor = data.events[frame.index - 1]?.actor;
@@ -46,6 +48,8 @@ export function ReplayPlayer({ data }: { data: Recording }) {
     setMs(from);
     setAnchor(play && from < limit ? { from, at: performance.now() } : null);
   }
+
+  useImperativeHandle(ref, () => ({ seekPaused: target => seek(target, false) }));
 
   return (
     <section aria-label="Session replay" className="min-w-0 overflow-hidden rounded-2xl bg-slate-950 text-slate-100 shadow-lg">

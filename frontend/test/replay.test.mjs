@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { timeline, position } from "../src/features/session-replay/utils/playback.ts";
+import { timeline, position, notePosition, playbackLimit } from "../src/features/session-replay/utils/playback.ts";
 
 test("reconstructs code, same-time changes, language and empty text when seeking both ways", () => {
   const at = timeline({ initialCode: "😀xyz", initialLanguage: "Go", events: [
@@ -27,4 +27,17 @@ test("speed changes anchor to elapsed time and seeks are bounded", () => {
   for (const rate of [1, 2, 4]) assert.equal(position(100, 50, rate, 1000), 100 + 50 * rate);
   assert.equal(position(0, -10000, 1, 5000), 0);
   assert.equal(position(4000, 500, 4, 5000), 5000);
+});
+
+test("note positions use scheduled duration and stay within recorded coverage", () => {
+  const scheduled = 30 * 60_000;
+  const data = { durationMs: 60_000, events: [{ elapsedMs: 42_000 }] };
+  const full = playbackLimit({ ...data, status: "complete" });
+  const partial = playbackLimit({ ...data, status: "partial" });
+  assert.equal(notePosition(scheduled, scheduled, full), 0);
+  assert.equal(notePosition(scheduled, scheduled - full, full), full);
+  assert.equal(notePosition(scheduled, scheduled - 42_000, partial), 42_000);
+  assert.equal(notePosition(scheduled, scheduled - 42_001, partial), null);
+  for (const bad of [-1, scheduled + 1, scheduled - 60_001, null, NaN, Infinity])
+    assert.equal(notePosition(scheduled, bad, full), null);
 });

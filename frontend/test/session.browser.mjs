@@ -1075,6 +1075,62 @@ test("interviewer tabs, invitation routing and independent guest sessions", asyn
       assert.ok((await session(details)) === saved);
     },
   );
+  await t.test("replay note timestamps seek and pause without using the shortened recording duration", async () => {
+    const item = await create(owner._id);
+    await Interview.updateOne({ _id: item.id }, { status: "ended", endedAt: new Date() });
+    const tab = await context.newPage();
+    const respond = (route, data) => route.fulfill({
+      headers: { "Access-Control-Allow-Origin": origin }, json: { success: true, data },
+    });
+    try {
+      await tab.route("**/api/interviews/*/replay", route => respond(route, {
+        title: "Note seeking", initialCode: "initial", initialLanguage: "Go", durationMs: 60000,
+        status: "complete", events: [10000, 20000].map((elapsedMs, i) => ({
+          type: "edit", actor: "candidate", elapsedMs, sequence: i + 1,
+          operations: [{ insert: i ? "later" : "first" }],
+        })),
+      }));
+      await tab.route("**/notes", route => respond(route, {
+        version: '"fixture:1"',
+        entries: [["live", 1790000], ["live", 1780000], ["ended", null], ["legacy", null]]
+          .map(([phase, remainingMs], id) => ({
+            phase, remainingMs, id: String(id), content: "Observation " + id,
+            createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(),
+          })),
+      }));
+      await tab.goto(origin + "/interviews/" + item.id + "/replay");
+      const panel = tab.getByRole("region", { name: "Private notes" });
+      const row = panel.getByRole("listitem").first();
+      const slider = tab.getByRole("slider");
+      await tab.locator(".monaco-editor .view-lines").waitFor();
+      await row.getByText("Observation 0").waitFor();
+      for (const width of [1280, 375]) {
+        await tab.setViewportSize({ width, height: 800 });
+        const edit = await row.getByTitle("Edit note").boundingBox();
+        const remove = await row.getByTitle("Delete note").boundingBox();
+        const content = await row.getByText("Observation 0").boundingBox();
+        assert.ok(edit.x >= content.x + content.width && edit.x === remove.x);
+        assert.ok(remove.y >= edit.y + edit.height);
+        assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+      await panel.getByRole("button", { name: "29:40 remaining" }).click();
+      assert.equal(await slider.inputValue(), "20000");
+      await tab.waitForFunction(() => document.querySelector(".view-lines")?.textContent.includes("laterfirstinitial"));
+      await tab.getByRole("button", { name: "Play", exact: true }).click();
+      await tab.waitForFunction(() => document.querySelector('input[type="range"]').valueAsNumber > 20000);
+      await panel.getByRole("button", { name: "29:50 remaining" }).click();
+      await tab.getByRole("button", { name: "Play", exact: true }).waitFor();
+      await tab.waitForFunction(() => document.querySelector(".view-lines")?.textContent === "firstinitial");
+      assert.equal(await slider.getAttribute("aria-valuetext"), "00:10");
+      await panel.getByRole("button", { name: "After interview" }).click();
+      await panel.getByText("This note was added after the interview ended.").waitFor();
+      await panel.getByText("Timestamp unavailable").waitFor();
+      assert.equal(await panel.getByRole("button", { name: "Timestamp unavailable" }).count(), 0);
+      assert.equal(await slider.inputValue(), "10000");
+    } finally {
+      await tab.close();
+    }
+  });
   await t.test("replay loading, partial, empty, expired and failed recording responses", async () => {
     const item = await create(owner._id);
     await Interview.updateOne({ _id: item.id }, { status: "ended", endedAt: new Date() });
